@@ -171,7 +171,7 @@ public class MainHook implements IXposedHookLoadPackage {
     private static final Set<String> DUMPED_PAGES =
             Collections.synchronizedSet(new HashSet<>());
     private static final int MAX_LOGGED_EVENTS = 256;
-    private static final long[] PRUNE_WAVE_DELAYS_MS = new long[]{0L, 220L, 600L, 1300L, 2500L};
+    private static final long[] PRUNE_WAVE_DELAYS_MS = new long[]{0L, 80L, 180L, 400L, 800L, 1500L, 2600L};
 
     private static void log(String msg) {
         XposedBridge.log(TAG + msg);
@@ -560,14 +560,14 @@ public class MainHook implements IXposedHookLoadPackage {
                 @Override
                 public void onGlobalLayout() {
                     // Throttle (NOT debounce) so continuous AJX3 layouts don't starve pruning
-                    schedulePruneThrottled(root, 120L);
+                    schedulePruneThrottled(root, 60L);
                 }
             });
             // Catch RecyclerView / AjxList / Scroller / SpringScrollView lazy binding during scroll
             vto.addOnScrollChangedListener(new ViewTreeObserver.OnScrollChangedListener() {
                 @Override
                 public void onScrollChanged() {
-                    schedulePruneThrottled(root, 70L);
+                    schedulePruneThrottled(root, 50L);
                 }
             });
         } catch (Throwable t) {
@@ -632,21 +632,46 @@ public class MainHook implements IXposedHookLoadPackage {
     }
 
     private void pruneRoot(View root) {
+        // Never prune the outer NewQuickServiceView wrapper directly — wait for its child AmapAjxView!
+        // Pruning the wrapper before AmapAjxView finishes loading caused findSafeCardAncestor to hide AmapAjxView itself.
+        String rootCls = root.getClass().getName();
+        if (rootCls.contains("NewQuickServiceView")) {
+            return;
+        }
+
         String url = AJX_URLS.get(root);
         String urlLower = url != null ? url.toLowerCase() : "";
 
-        boolean isHome = urlLower.contains("quickservice")
-                || root.getClass().getName().contains("NewQuickServiceView")
-                || containsAnyText(root, new String[]{"火车票机票", "离线地图", "更多工具", "设置家", "常去地点"});
+        // Explicitly skip unrelated tabs/pages (e.g. TaxiMainHome.page.js contains "设置家"/"常去地点")
+        boolean isExcludedPage = urlLower.contains("taxi")
+                || urlLower.contains("route")
+                || urlLower.contains("search")
+                || urlLower.contains("navi")
+                || urlLower.contains("drive")
+                || urlLower.contains("bus")
+                || urlLower.contains("poi")
+                || urlLower.contains("detail")
+                || urlLower.contains("order")
+                || urlLower.contains("comment")
+                || urlLower.contains("pay");
+        if (isExcludedPage) {
+            return;
+        }
 
-        boolean isMine = urlLower.contains("mine")
-                || urlLower.contains("ucenter")
-                || urlLower.contains("personal")
-                || urlLower.contains("my_page")
-                || (containsText(root, "足迹") && (containsText(root, "钱包卡券") || containsText(root, "加入达人") || containsText(root, "编辑资料") || containsText(root, "待评价")));
+        boolean hasUrl = !urlLower.isEmpty();
+        boolean isHome = hasUrl
+                ? urlLower.contains("quickservice")
+                : containsAnyText(root, new String[]{"火车票机票", "离线地图", "更多工具", "设置家", "常去地点"});
 
-        // Catch standalone feed waterfall / Mine sub-AJX pages that didn't match URL or top keep anchors
-        boolean isLooseFeed = !isHome && !isMine && (
+        boolean isMine = hasUrl
+                ? (urlLower.contains("mine")
+                    || urlLower.contains("ucenter")
+                    || urlLower.contains("personal")
+                    || urlLower.contains("my_page"))
+                : (containsText(root, "足迹") && (containsText(root, "钱包卡券") || containsText(root, "加入达人") || containsText(root, "编辑资料") || containsText(root, "待评价")));
+
+        // Only allow loose-feed fallback when URL is empty or clearly a feed/home/mine sub-bundle
+        boolean isLooseFeed = !isHome && !isMine && !hasUrl && (
                 containsText(root, "猜你喜欢")
                         || containsText(root, "水豚噜噜全景地图")
                         || containsText(root, "小吃快餐榜")
@@ -754,7 +779,19 @@ public class MainHook implements IXposedHookLoadPackage {
 
         List<TextHit> hits = new ArrayList<>();
         collectTextViews(root, hits);
-        if (hits.isEmpty()) return;
+        if (hits.size() < 3) return;
+
+        // Wait until at least one core kept Home anchor has rendered before hiding anything.
+        // Otherwise findSafeCardAncestor cannot protect the upper icon grid / container during cold hydration!
+        boolean hasKeepAnchor = false;
+        for (TextHit h : hits) {
+            String t = normalize(h.text);
+            if (isAnyContained(t, HOME_KEEP_KEYS)) {
+                hasKeepAnchor = true;
+                break;
+            }
+        }
+        if (!hasKeepAnchor) return;
 
         int cutTop = Integer.MAX_VALUE;
         View cutCard = null;
@@ -812,7 +849,7 @@ public class MainHook implements IXposedHookLoadPackage {
                     || txt.contains("扫街榜")
                     || compact.contains("问问AI")
                     || WEATHER_TEMP_PATTERN.matcher(compact).matches()
-                    || (compact.length() <= 14 && RANK_CARD_PATTERN.matcher(compact).matches());
+                    || (!compact.contains("入选") && compact.length() <= 14 && RANK_CARD_PATTERN.matcher(compact).matches());
             if (!matched) continue;
 
             View card = findSafeCardAncestor(h.view, root, HOME_KEEP_KEYS);
@@ -897,7 +934,19 @@ public class MainHook implements IXposedHookLoadPackage {
 
         List<TextHit> hits = new ArrayList<>();
         collectTextViews(root, hits);
-        if (hits.isEmpty()) return;
+        if (hits.size() < 3) return;
+
+        // Wait until at least one core kept Mine anchor has rendered before hiding anything.
+        // Prevents over-pruning during skeleton loading frames (Image 4).
+        boolean hasKeepAnchor = false;
+        for (TextHit h : hits) {
+            String t = normalize(h.text);
+            if (isAnyContained(t, MINE_KEEP_KEYS)) {
+                hasKeepAnchor = true;
+                break;
+            }
+        }
+        if (!hasKeepAnchor) return;
 
         int rootH = root.getHeight();
 
@@ -1280,21 +1329,35 @@ public class MainHook implements IXposedHookLoadPackage {
                 if (!containsAnyText(cur, keepKeys)) safe = cur;
                 break;
             }
-            // Stop climbing if parent contains any keep anchor OR is too tall (likely full scroll container)
-            if (containsAnyText(parent, keepKeys)) {
+            // Stop climbing if parent contains any keep anchor, is a protected core container, or is too tall
+            if (containsAnyText(parent, keepKeys) || isProtectedContainer(parent)) {
                 break;
             }
-            if (rootH > 0 && parent.getHeight() > rootH * 0.7f && parent.getChildCount() > 2) {
+            if (rootH > 0 && parent.getHeight() > rootH * 0.42f && parent.getChildCount() >= 2) {
                 break;
             }
             cur = parent;
             safe = cur;
         }
-        return containsAnyText(safe, keepKeys) ? null : safe;
+        if (isProtectedContainer(safe) || containsAnyText(safe, keepKeys)) {
+            return null;
+        }
+        return safe;
+    }
+
+    private boolean isProtectedContainer(View v) {
+        if (v == null) return true;
+        String cls = v.getClass().getName();
+        return cls.contains("AmapAjxView")
+                || cls.contains("NewQuickServiceView")
+                || cls.contains("QSScrollContainer")
+                || cls.contains("RecyclerView")
+                || cls.contains("AjxList")
+                || cls.contains("SpringScrollView");
     }
 
     private void hideView(View v) {
-        if (v == null) return;
+        if (v == null || isProtectedContainer(v)) return;
         synchronized (LOCKED_HIDDEN) {
             LOCKED_HIDDEN.put(v, Boolean.TRUE);
             hasLockedHidden = true;
