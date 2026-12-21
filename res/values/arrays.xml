@@ -4,5 +4,6 @@
         <item>ctrip.android.view</item>
         <item>com.xiaomi.market</item>
         <item>com.jovetech.CloudSee.temp</item>
+        <item>com.autonavi.minimap</item>
     </string-array>
 </resources>

@@ -14,10 +14,12 @@ public final class Prefs {
     public static final String PKG_CTRIP = "ctrip.android.view";
     public static final String PKG_MARKET = "com.xiaomi.market";
     public static final String PKG_CLOUDSEE = "com.jovetech.CloudSee.temp";
+    public static final String PKG_AMAP = "com.autonavi.minimap";
 
     public static final String KEY_CTRIP = "enable_ctrip";
     public static final String KEY_MARKET = "enable_market";
     public static final String KEY_CLOUDSEE = "enable_cloudsee";
+    public static final String KEY_AMAP = "enable_amap";
 
     private Prefs() {
     }
@@ -26,6 +28,7 @@ public final class Prefs {
         if (PKG_CTRIP.equals(pkg)) return KEY_CTRIP;
         if (PKG_MARKET.equals(pkg)) return KEY_MARKET;
         if (PKG_CLOUDSEE.equals(pkg)) return KEY_CLOUDSEE;
+        if (PKG_AMAP.equals(pkg)) return KEY_AMAP;
         return null;
     }
 

@@ -77,6 +77,14 @@ public class MainActivity extends Activity {
                     "开屏 / 热启动 / 横幅 / 插屏与信息流 · 极简设备首页",
                     "云",
                     0xFF0891B2
+            ),
+            new TargetApp(
+                    "高德地图",
+                    Prefs.PKG_AMAP,
+                    Prefs.KEY_AMAP,
+                    "开屏广告 · 底栏仅留首页/打车/我的 · 精简首页与我的",
+                    "高",
+                    0xFF0284C7
             )
     };
 

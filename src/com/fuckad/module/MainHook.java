@@ -36,6 +36,13 @@ public class MainHook implements IXposedHookLoadPackage {
             }
             XposedBridge.log(TAG + "Enabling CloudSeeAdBlock for " + pkg);
             new com.cloudsee.adblock.MainHook().handleLoadPackage(lpparam);
+        } else if (Prefs.PKG_AMAP.equals(pkg)) {
+            if (!Prefs.isEnabledInHook(pkg)) {
+                XposedBridge.log(TAG + "Skipped " + pkg + " (switch OFF)");
+                return;
+            }
+            XposedBridge.log(TAG + "Enabling AmapAdBlock for " + pkg);
+            new com.amap.adblock.MainHook().handleLoadPackage(lpparam);
         }
     }
 }
