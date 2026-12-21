@@ -755,6 +755,26 @@ public class MainHook implements IXposedHookLoadPackage {
                         }
                     } else if ("com.xiaomi.market.business_ui.main.mine.ad.MineAdRecommendFragment".equals(cls)) {
                         param.setResult(new ArrayList<>());
+                    } else if ("com.xiaomi.market.ui.update.UpdateListV2Fragment".equals(cls)) {
+                        Object res = param.getResult();
+                        if (res instanceof List) {
+                            param.setResult(filterUpdateComponents((List<?>) res, "tryFilter"));
+                        }
+                        clearUpdateFragmentRecommends(param.thisObject);
+                    }
+                }
+            });
+
+            XposedHelpers.findAndHookMethod(feedFrag, "appendDataList", List.class, new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    if (param.thisObject == null) return;
+                    if ("com.xiaomi.market.ui.update.UpdateListV2Fragment"
+                            .equals(param.thisObject.getClass().getName())) {
+                        if (param.args != null && param.args.length > 0 && param.args[0] instanceof List) {
+                            param.args[0] = filterUpdateComponents((List<?>) param.args[0], "appendDataList");
+                        }
+                        clearUpdateFragmentRecommends(param.thisObject);
                     }
                 }
             });
@@ -764,8 +784,11 @@ public class MainHook implements IXposedHookLoadPackage {
                         @Override
                         protected void afterHookedMethod(MethodHookParam param) {
                             if (param.thisObject == null) return;
-                            if ("com.xiaomi.market.business_ui.search.NativeSearchGuideFragment"
-                                    .equals(param.thisObject.getClass().getName())) {
+                            String cls = param.thisObject.getClass().getName();
+                            if ("com.xiaomi.market.business_ui.search.NativeSearchGuideFragment".equals(cls)) {
+                                disableFeedLoadMore(param.thisObject);
+                            } else if ("com.xiaomi.market.ui.update.UpdateListV2Fragment".equals(cls)) {
+                                clearUpdateFragmentRecommends(param.thisObject);
                                 disableFeedLoadMore(param.thisObject);
                             }
                         }
@@ -969,6 +992,7 @@ public class MainHook implements IXposedHookLoadPackage {
                         @Override
                         protected void afterHookedMethod(MethodHookParam param) {
                             clearUpdateFragmentRecommends(param.thisObject);
+                            disableFeedLoadMore(param.thisObject);
                         }
                     });
                 } else if ("buildComponentList".equals(name) && m.getParameterCount() == 0) {
