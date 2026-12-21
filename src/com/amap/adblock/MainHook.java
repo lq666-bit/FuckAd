@@ -162,16 +162,22 @@ public class MainHook implements IXposedHookLoadPackage {
             Collections.synchronizedMap(new WeakHashMap<>());
     private static final Map<View, Long> FIRST_ATTACH_AT =
             Collections.synchronizedMap(new WeakHashMap<>());
+    private static final Map<View, Boolean> DIRTY_ROOTS =
+            Collections.synchronizedMap(new WeakHashMap<>());
+    private static final Map<View, Integer> PRE_DRAW_CANCELS =
+            Collections.synchronizedMap(new WeakHashMap<>());
     private static final Map<View, Boolean> HIDDEN_VIEWS =
             Collections.synchronizedMap(new WeakHashMap<>());
     private static final Map<View, Boolean> LOCKED_HIDDEN = new WeakHashMap<>();
     private static volatile boolean hasLockedHidden = false;
+    private static volatile float cachedMineShiftY = 0f;
+    private static boolean lastPruneChanged = false;
     private static final Set<String> LOGGED_EVENTS =
             Collections.synchronizedSet(new HashSet<>());
     private static final Set<String> DUMPED_PAGES =
             Collections.synchronizedSet(new HashSet<>());
     private static final int MAX_LOGGED_EVENTS = 256;
-    private static final long[] PRUNE_WAVE_DELAYS_MS = new long[]{0L, 80L, 180L, 400L, 800L, 1500L, 2600L};
+    private static final long[] PRUNE_WAVE_DELAYS_MS = new long[]{0L, 60L, 160L, 400L, 800L, 1500L, 2600L};
 
     private static void log(String msg) {
         XposedBridge.log(TAG + msg);
@@ -559,7 +565,7 @@ public class MainHook implements IXposedHookLoadPackage {
             vto.addOnGlobalLayoutListener(new ViewTreeObserver.OnGlobalLayoutListener() {
                 @Override
                 public void onGlobalLayout() {
-                    // Throttle (NOT debounce) so continuous AJX3 layouts don't starve pruning
+                    DIRTY_ROOTS.put(root, Boolean.TRUE);
                     schedulePruneThrottled(root, 60L);
                 }
             });
@@ -567,7 +573,29 @@ public class MainHook implements IXposedHookLoadPackage {
             vto.addOnScrollChangedListener(new ViewTreeObserver.OnScrollChangedListener() {
                 @Override
                 public void onScrollChanged() {
-                    schedulePruneThrottled(root, 50L);
+                    DIRTY_ROOTS.put(root, Boolean.TRUE);
+                    schedulePruneThrottled(root, 40L);
+                }
+            });
+            // Run synchronously right before GPU draw when dirty, so un-pruned frames never flash!
+            vto.addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+                @Override
+                public boolean onPreDraw() {
+                    if (!Boolean.TRUE.equals(DIRTY_ROOTS.remove(root))) {
+                        PRE_DRAW_CANCELS.remove(root);
+                        return true;
+                    }
+                    runPruneSafe(root);
+                    if (lastPruneChanged) {
+                        Integer prevCancels = PRE_DRAW_CANCELS.get(root);
+                        int c = prevCancels == null ? 0 : prevCancels;
+                        if (c < 2) {
+                            PRE_DRAW_CANCELS.put(root, c + 1);
+                            return false;
+                        }
+                    }
+                    PRE_DRAW_CANCELS.remove(root);
+                    return true;
                 }
             });
         } catch (Throwable t) {
@@ -622,6 +650,7 @@ public class MainHook implements IXposedHookLoadPackage {
     }
 
     private void runPruneSafe(View root) {
+        lastPruneChanged = false;
         if (root == null || !root.isAttachedToWindow()) return;
         LAST_PRUNE_AT.put(root, android.os.SystemClock.uptimeMillis());
         try {
@@ -683,7 +712,7 @@ public class MainHook implements IXposedHookLoadPackage {
             pruneMinePage(root);
             maybeDumpTree("mine", root, url);
         } else if (isHome) {
-            pruneHomePage(root);
+            pruneHomePage(root, hasUrl);
             maybeDumpTree("home", root, url);
         } else if (isLooseFeed) {
             pruneLooseFeed(root);
@@ -774,15 +803,16 @@ public class MainHook implements IXposedHookLoadPackage {
     // -------------------------------------------------------------------------
     // Home Pruning
     // -------------------------------------------------------------------------
-    private void pruneHomePage(View root) {
+    private void pruneHomePage(View root, boolean hasConfirmedUrl) {
         restoreRecycledKeepViews(root, HOME_KEEP_KEYS);
 
         List<TextHit> hits = new ArrayList<>();
         collectTextViews(root, hits);
-        if (hits.size() < 3) return;
+        if (hits.size() < 2) return;
 
-        // Wait until at least one core kept Home anchor has rendered before hiding anything.
-        // Otherwise findSafeCardAncestor cannot protect the upper icon grid / container during cold hydration!
+        // If URL was NOT confirmed as quickservice, require at least one keep anchor before hiding anything.
+        // When URL IS confirmed as QuickServiceRedesign.page.js, still hide explicit waterfall cards even
+        // if the user scrolled past the upper icon grid (where keep anchors get recycled offscreen).
         boolean hasKeepAnchor = false;
         for (TextHit h : hits) {
             String t = normalize(h.text);
@@ -791,7 +821,7 @@ public class MainHook implements IXposedHookLoadPackage {
                 break;
             }
         }
-        if (!hasKeepAnchor) return;
+        if (!hasConfirmedUrl && !hasKeepAnchor) return;
 
         int cutTop = Integer.MAX_VALUE;
         View cutCard = null;
@@ -888,6 +918,13 @@ public class MainHook implements IXposedHookLoadPackage {
         if (effectiveCut < Integer.MAX_VALUE) {
             hideListItemsBelow(root, effectiveCut, HOME_KEEP_KEYS);
         }
+
+        // Keep QuickService inner RecyclerView / AjxList pinned at top so user cannot scroll
+        // past the kept icons + commute card into hidden waterfall / blank void.
+        // (SlidableLayout dragging between map-only and icons+commute remains unaffected!)
+        if (hasConfirmedUrl) {
+            clampScrollToTop(root, "Home");
+        }
     }
 
     private void hideFeedTabStrip(View scope) {
@@ -956,7 +993,7 @@ public class MainHook implements IXposedHookLoadPackage {
 
         // If Mine got scrolled down so shortcutRow or footprintCard disappeared, snap back to top
         if (footprintCard == null || shortcutRow == null) {
-            clampMineScrollToTop(root);
+            clampScrollToTop(root, "Mine");
         }
 
         // 2. Align direct children inside their common ancestor to close the blank gap cleanly
@@ -976,6 +1013,11 @@ public class MainHook implements IXposedHookLoadPackage {
                             && !containsAnyText(scChild, MINE_HIDE_KEYS)
                             && !containsText(scChild, "足迹")) {
                         scBlock = scChild;
+                    }
+                    // Reset any skeleton pre-shift previously applied directly on shortcutRow
+                    if (scBlock != shortcutRow && Math.abs(shortcutRow.getTranslationY()) > 1f) {
+                        shortcutRow.setTranslationY(0f);
+                        lastPruneChanged = true;
                     }
                     fpBottom = getUnTranslatedTop(fpChild) + fpChild.getHeight();
                     scUnTransTop = getUnTranslatedTop(scBlock);
@@ -1001,15 +1043,25 @@ public class MainHook implements IXposedHookLoadPackage {
                     int gap = scUnTransTop - fpBottom;
                     if (gap > dp(root, 18f) && (rootH <= 0 || gap < rootH * 0.45f)) {
                         float shiftY = -(gap - desiredGap);
+                        cachedMineShiftY = shiftY;
                         if (Math.abs(scBlock.getTranslationY() - shiftY) > 1f) {
                             scBlock.setTranslationY(shiftY);
+                            lastPruneChanged = true;
                             logOnce("mine_shift:" + Math.round(shiftY),
                                     "Mine shift shortcutRow translationY=" + shiftY + " (gap=" + gap + "px, fpBottom=" + fpBottom + ", scTop=" + scUnTransTop + ")");
                         }
                     } else if (gap <= desiredGap && Math.abs(scBlock.getTranslationY()) > 1f) {
                         scBlock.setTranslationY(0f);
+                        cachedMineShiftY = 0f;
+                        lastPruneChanged = true;
                     }
                 }
+            }
+        } else if (shortcutRow != null && cachedMineShiftY < -10f) {
+            // While 足迹 card is still a skeleton, pre-apply last measured shift so icons don't jump!
+            if (Math.abs(shortcutRow.getTranslationY() - cachedMineShiftY) > 1f) {
+                shortcutRow.setTranslationY(cachedMineShiftY);
+                lastPruneChanged = true;
             }
         }
 
@@ -1042,7 +1094,7 @@ public class MainHook implements IXposedHookLoadPackage {
         }
 
         // 5. Keep Mine pinned at top so user can't scroll into hidden banner / 猜你喜欢 void
-        clampMineScrollToTop(root);
+        clampScrollToTop(root, "Mine");
     }
 
     private View findMineFootprintCard(List<TextHit> hits, View root) {
@@ -1109,7 +1161,7 @@ public class MainHook implements IXposedHookLoadPackage {
         return null;
     }
 
-    private void clampMineScrollToTop(View v) {
+    private void clampScrollToTop(View v, String tag) {
         if (v == null) return;
         String cls = v.getClass().getName();
         boolean isRv = cls.contains("RecyclerView") || cls.contains("AjxList");
@@ -1128,7 +1180,8 @@ public class MainHook implements IXposedHookLoadPackage {
                 if (offsetObj instanceof Integer && (Integer) offsetObj > 0) {
                     XposedHelpers.callMethod(v, "stopScroll");
                     XposedHelpers.callMethod(v, "scrollToPosition", 0);
-                    logOnce("mine_clamp_rv:" + cls, "Mine clamped RecyclerView to top (" + cls + ")");
+                    lastPruneChanged = true;
+                    logOnce("clamp_rv:" + tag + ":" + cls, tag + " clamped RecyclerView to top (" + cls + ")");
                 }
             } catch (Throwable ignored) {
             }
@@ -1136,7 +1189,8 @@ public class MainHook implements IXposedHookLoadPackage {
             try {
                 if (v.getScrollY() > 0) {
                     v.scrollTo(v.getScrollX(), 0);
-                    logOnce("mine_clamp_sc:" + cls, "Mine clamped Scroller to top (" + cls + ")");
+                    lastPruneChanged = true;
+                    logOnce("clamp_sc:" + tag + ":" + cls, tag + " clamped Scroller to top (" + cls + ")");
                 }
             } catch (Throwable ignored) {
             }
@@ -1145,7 +1199,7 @@ public class MainHook implements IXposedHookLoadPackage {
         if (v instanceof ViewGroup) {
             ViewGroup vg = (ViewGroup) v;
             for (int i = 0; i < vg.getChildCount(); i++) {
-                clampMineScrollToTop(vg.getChildAt(i));
+                clampScrollToTop(vg.getChildAt(i), tag);
             }
         }
     }
@@ -1358,6 +1412,9 @@ public class MainHook implements IXposedHookLoadPackage {
 
     private void hideView(View v) {
         if (v == null || isProtectedContainer(v)) return;
+        if (v.getVisibility() != View.GONE) {
+            lastPruneChanged = true;
+        }
         synchronized (LOCKED_HIDDEN) {
             LOCKED_HIDDEN.put(v, Boolean.TRUE);
             hasLockedHidden = true;
