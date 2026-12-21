@@ -169,7 +169,10 @@ public class MainHook implements IXposedHookLoadPackage {
     private static final Map<View, Boolean> HIDDEN_VIEWS =
             Collections.synchronizedMap(new WeakHashMap<>());
     private static final Map<View, Boolean> LOCKED_HIDDEN = new WeakHashMap<>();
+    private static final String CACHE_PREFS_NAME = "fuckad_amap_cache";
+    private static final String CACHE_KEY_MINE_SHIFT_Y = "mine_shift_y";
     private static volatile boolean hasLockedHidden = false;
+    private static volatile boolean mineShiftLoaded = false;
     private static volatile float cachedMineShiftY = 0f;
     private static boolean lastPruneChanged = false;
     private static final Set<String> LOGGED_EVENTS =
@@ -208,7 +211,90 @@ public class MainHook implements IXposedHookLoadPackage {
         hookBottomTabs(cl);
         hookSearchBar(cl);
         hookVisibilityLock();
+        hookLabelDirtyTrigger(cl);
         hookAjxPages(cl);
+    }
+
+    /**
+     * Label.setText() only calls invalidate() (NOT requestLayout()), so onGlobalLayout does NOT
+     * fire when AJX3 fills text into a pre-sized Label. Marking the owning AmapAjxView dirty here
+     * lets onPreDraw() prune/shift that exact frame BEFORE the GPU renders it (zero flash!).
+     */
+    private void hookLabelDirtyTrigger(ClassLoader cl) {
+        try {
+            Class<?> labelCls = XposedHelpers.findClass(
+                    "com.autonavi.minimap.ajx3.widget.view.Label", cl);
+            XposedHelpers.findAndHookMethod(labelCls, "setText", String.class, new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    if (WATCHED_AJX.isEmpty() || Looper.myLooper() != Looper.getMainLooper()) {
+                        return;
+                    }
+                    if (!(param.args[0] instanceof String)) return;
+                    String s = (String) param.args[0];
+                    if (s.isEmpty() || s.length() > 40) return;
+                    if (!isTriggerText(s)) return;
+
+                    Object self = param.thisObject;
+                    if (!(self instanceof View)) return;
+                    View cur = (View) self;
+                    for (int depth = 0; depth < 24 && cur != null; depth++) {
+                        if (WATCHED_AJX.contains(cur) && !cur.getClass().getName().contains("NewQuickServiceView")) {
+                            DIRTY_ROOTS.put(cur, Boolean.TRUE);
+                            break;
+                        }
+                        if (!(cur.getParent() instanceof View)) break;
+                        cur = (View) cur.getParent();
+                    }
+                }
+            });
+            log("Hooked Label.setText dirty trigger");
+        } catch (Throwable t) {
+            logErr("hookLabelDirtyTrigger", t);
+        }
+    }
+
+    private boolean isTriggerText(String raw) {
+        String s = normalize(raw);
+        if (s.isEmpty()) return false;
+        if (s.contains("足迹") || s.contains("订单") || s.contains("钱包卡券") || s.contains("借钱")
+                || s.contains("扫街榜") || s.contains("问问") || s.contains("猜你喜欢")
+                || s.contains("关注") || s.contains("推荐") || s.contains("附近")) {
+            return true;
+        }
+        String compact = stripSpaces(s);
+        if (isAnyContained(compact, MINE_HIDE_KEYS) || isAnyContained(compact, HOME_HIDE_KEYS)) {
+            return true;
+        }
+        return !compact.contains("入选") && compact.length() <= 14 && RANK_CARD_PATTERN.matcher(compact).matches();
+    }
+
+    private void loadCachedMineShiftIfNeeded(View root) {
+        if (mineShiftLoaded || root == null) return;
+        mineShiftLoaded = true;
+        try {
+            android.content.SharedPreferences sp = root.getContext()
+                    .getSharedPreferences(CACHE_PREFS_NAME, android.content.Context.MODE_PRIVATE);
+            cachedMineShiftY = sp.getFloat(CACHE_KEY_MINE_SHIFT_Y, 0f);
+            if (cachedMineShiftY < -10f) {
+                logOnce("mine_shift_loaded", "Loaded persisted mine_shift_y=" + cachedMineShiftY);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void saveCachedMineShift(View root, float shiftY) {
+        float prev = cachedMineShiftY;
+        cachedMineShiftY = shiftY;
+        if (root == null || Math.abs(prev - shiftY) <= 2f) return;
+        try {
+            root.getContext()
+                    .getSharedPreferences(CACHE_PREFS_NAME, android.content.Context.MODE_PRIVATE)
+                    .edit()
+                    .putFloat(CACHE_KEY_MINE_SHIFT_Y, shiftY)
+                    .apply();
+        } catch (Throwable ignored) {
+        }
     }
 
     private void hookVisibilityLock() {
@@ -967,6 +1053,7 @@ public class MainHook implements IXposedHookLoadPackage {
     // Mine Pruning
     // -------------------------------------------------------------------------
     private void pruneMinePage(View root) {
+        loadCachedMineShiftIfNeeded(root);
         restoreRecycledKeepViews(root, MINE_KEEP_KEYS);
 
         List<TextHit> hits = new ArrayList<>();
@@ -1043,7 +1130,7 @@ public class MainHook implements IXposedHookLoadPackage {
                     int gap = scUnTransTop - fpBottom;
                     if (gap > dp(root, 18f) && (rootH <= 0 || gap < rootH * 0.45f)) {
                         float shiftY = -(gap - desiredGap);
-                        cachedMineShiftY = shiftY;
+                        saveCachedMineShift(root, shiftY);
                         if (Math.abs(scBlock.getTranslationY() - shiftY) > 1f) {
                             scBlock.setTranslationY(shiftY);
                             lastPruneChanged = true;
@@ -1052,7 +1139,7 @@ public class MainHook implements IXposedHookLoadPackage {
                         }
                     } else if (gap <= desiredGap && Math.abs(scBlock.getTranslationY()) > 1f) {
                         scBlock.setTranslationY(0f);
-                        cachedMineShiftY = 0f;
+                        saveCachedMineShift(root, 0f);
                         lastPruneChanged = true;
                     }
                 }
