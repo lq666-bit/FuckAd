@@ -1,0 +1,6 @@
+build/
+*.apk
+*.idsig
+*.keystore
+libs/android.jar
+libs/r8.jar
