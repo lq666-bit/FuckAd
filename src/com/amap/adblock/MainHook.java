@@ -186,23 +186,6 @@ public class MainHook implements IXposedHookLoadPackage {
         } catch (Throwable t) {
             logErr("hookSplashScreenServiceImpl", t);
         }
-
-        // Hook BootBizDataPreloader.Stub.a.canShowSplash() -> false if accessible
-        try {
-            Class<?> stub = XposedHelpers.findClass(
-                    "com.autonavi.bundle.amaphome.api.BootBizDataPreloader$Stub", cl);
-            Object impl = XposedHelpers.getStaticObjectField(stub, "a");
-            if (impl != null) {
-                for (Method m : impl.getClass().getDeclaredMethods()) {
-                    if ("canShowSplash".equals(m.getName())) {
-                        XposedBridge.hookMethod(m, XC_MethodReplacement.returnConstant(Boolean.FALSE));
-                    }
-                }
-                log("Hooked BootBizDataPreloader canShowSplash");
-            }
-        } catch (Throwable t) {
-            logErr("hookBootBizDataPreloader", t);
-        }
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})
@@ -353,24 +336,34 @@ public class MainHook implements IXposedHookLoadPackage {
         }
     }
 
-    private void clearSearchBarViews(Object searchBar) {
+    private void clearSearchBarViews(final Object searchBar) {
         if (searchBar == null) return;
-        try {
-            Object tv = XposedHelpers.getObjectField(searchBar, "mHotWordTxtView");
-            if (tv instanceof TextView) {
-                TextView t = (TextView) tv;
-                t.setText("");
-                t.setHint("");
+        Runnable r = new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    Object tv = XposedHelpers.getObjectField(searchBar, "mHotWordTxtView");
+                    if (tv instanceof TextView) {
+                        TextView t = (TextView) tv;
+                        t.setText("");
+                        t.setHint("");
+                    }
+                    Object leftIcon = XposedHelpers.getObjectField(searchBar, "mHotWordIconImg");
+                    if (leftIcon instanceof View) {
+                        ((View) leftIcon).setVisibility(View.GONE);
+                    }
+                    Object rightIcon = XposedHelpers.getObjectField(searchBar, "mRightHotWordIconImg");
+                    if (rightIcon instanceof View) {
+                        ((View) rightIcon).setVisibility(View.GONE);
+                    }
+                } catch (Throwable ignored) {
+                }
             }
-            Object leftIcon = XposedHelpers.getObjectField(searchBar, "mHotWordIconImg");
-            if (leftIcon instanceof View) {
-                ((View) leftIcon).setVisibility(View.GONE);
-            }
-            Object rightIcon = XposedHelpers.getObjectField(searchBar, "mRightHotWordIconImg");
-            if (rightIcon instanceof View) {
-                ((View) rightIcon).setVisibility(View.GONE);
-            }
-        } catch (Throwable ignored) {
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            r.run();
+        } else {
+            MAIN.post(r);
         }
     }
 
@@ -403,23 +396,22 @@ public class MainHook implements IXposedHookLoadPackage {
             logErr("hookAmapAjxView", t);
         }
 
-        // Also hook NewQuickServiceView.onAttachedToWindow & MineAjx3Page
+        // Hook NewQuickServiceView constructors instead of global View.onAttachedToWindow
         try {
             Class<?> qsCls = XposedHelpers.findClass(
                     "com.autonavi.bundle.amaphome.lite.NewQuickServiceView", cl);
-            XposedHelpers.findAndHookMethod(View.class, "onAttachedToWindow", new XC_MethodHook() {
+            XposedBridge.hookAllConstructors(qsCls, new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
                     if (param.thisObject instanceof View) {
                         View v = (View) param.thisObject;
-                        if (qsCls.isInstance(v)) {
-                            attachAjxWatcher(v);
-                            schedulePrune(v, 300);
-                            schedulePrune(v, 1000);
-                        }
+                        attachAjxWatcher(v);
+                        schedulePrune(v, 350);
+                        schedulePrune(v, 1100);
                     }
                 }
             });
+            log("Hooked NewQuickServiceView constructors");
         } catch (Throwable t) {
             logErr("hookNewQuickServiceView", t);
         }
@@ -429,25 +421,39 @@ public class MainHook implements IXposedHookLoadPackage {
         if (root == null || !WATCHED_AJX.add(root)) {
             return;
         }
-        root.getViewTreeObserver().addOnGlobalLayoutListener(new ViewTreeObserver.OnGlobalLayoutListener() {
+        Runnable attach = new Runnable() {
             @Override
-            public void onGlobalLayout() {
-                schedulePrune(root, 180);
-            }
-        });
-        root.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
-            @Override
-            public void onViewAttachedToWindow(View v) {
-                schedulePrune(v, 200);
-                schedulePrune(v, 900);
-            }
+            public void run() {
+                try {
+                    root.getViewTreeObserver().addOnGlobalLayoutListener(new ViewTreeObserver.OnGlobalLayoutListener() {
+                        @Override
+                        public void onGlobalLayout() {
+                            schedulePrune(root, 180);
+                        }
+                    });
+                    root.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+                        @Override
+                        public void onViewAttachedToWindow(View v) {
+                            schedulePrune(v, 200);
+                            schedulePrune(v, 900);
+                        }
 
-            @Override
-            public void onViewDetachedFromWindow(View v) {
-                Runnable r = PENDING_PRUNE.remove(v);
-                if (r != null) MAIN.removeCallbacks(r);
+                        @Override
+                        public void onViewDetachedFromWindow(View v) {
+                            Runnable r = PENDING_PRUNE.remove(v);
+                            if (r != null) MAIN.removeCallbacks(r);
+                        }
+                    });
+                } catch (Throwable t) {
+                    logErr("attachAjxWatcher", t);
+                }
             }
-        });
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            attach.run();
+        } else {
+            MAIN.post(attach);
+        }
     }
 
     private void schedulePrune(final View root, long delayMs) {
