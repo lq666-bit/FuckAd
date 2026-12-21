@@ -1119,7 +1119,55 @@ public class MainHook implements IXposedHookLoadPackage {
             logErr("hookUpdateComponentManager", t);
         }
 
-        // 4. Hook UpdateListActivity for banner cleanup
+        // 4. Hook legacy UpdateListFragment (actual 应用升级 screen on 4.133.s.00!)
+        try {
+            Class<?> legacyFrag = XposedHelpers.findClass("com.xiaomi.market.ui.UpdateListFragment", cl);
+            for (Method m : legacyFrag.getDeclaredMethods()) {
+                String name = m.getName();
+                if ("loadGridRecommend".equals(name)
+                        || "loadRecommendData".equals(name)
+                        || "loadRecommendList".equals(name)
+                        || "loadRelatedApps".equals(name)
+                        || "initGridRecommend".equals(name)
+                        || name.startsWith("lambda$initGridViewModel$")
+                        || name.startsWith("lambda$initListViewModel$")
+                        || name.startsWith("lambda$initRelatedAppsViewModel$")
+                        || name.startsWith("lambda$onLoadFinished$")) {
+                    XposedBridge.hookMethod(m, XC_MethodReplacement.DO_NOTHING);
+                } else if ("onCreateView".equals(name)
+                        || "onResume".equals(name)
+                        || "onActivityCreated".equals(name)
+                        || "refreshUIWhenUpdateAppsChanged".equals(name)) {
+                    XposedBridge.hookMethod(m, new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            clearLegacyUpdateRecommends(param.thisObject);
+                        }
+
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            clearLegacyUpdateRecommends(param.thisObject);
+                            try {
+                                final View root = (View) XposedHelpers.callMethod(param.thisObject, "getView");
+                                if (root != null) {
+                                    hideUpdateBannerIds(root);
+                                    root.post(() -> {
+                                        clearLegacyUpdateRecommends(param.thisObject);
+                                        hideUpdateBannerIds(root);
+                                    });
+                                }
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                    });
+                }
+            }
+            log("Hooked UpdateListFragment (legacy)");
+        } catch (Throwable t) {
+            logErr("hookUpdateListFragment", t);
+        }
+
+        // 5. Hook UpdateListActivity for banner cleanup
         try {
             Class<?> actCls = XposedHelpers.findClass("com.xiaomi.market.ui.UpdateListActivity", cl);
             XC_MethodHook cleanUpdateAct = new XC_MethodHook() {
@@ -1143,7 +1191,7 @@ public class MainHook implements IXposedHookLoadPackage {
             logErr("hookUpdateListActivity", t);
         }
 
-        // 5. Hook UpdateHistoryAdapterPhone (查看升级记录): remove recommended apps
+        // 6. Hook UpdateHistoryAdapterPhone (查看升级记录): remove recommended apps
         try {
             Class<?> histAdapter = XposedHelpers.findClass(
                     "com.xiaomi.market.ui.UpdateHistoryAdapterPhone", cl);
@@ -1194,6 +1242,33 @@ public class MainHook implements IXposedHookLoadPackage {
             if (v != null) {
                 collapseOrchardBanner(v);
             }
+        }
+    }
+
+    private void clearLegacyUpdateRecommends(Object frag) {
+        if (frag == null) return;
+        clearListField(frag, "mRecommendGroupList");
+        try {
+            Object map = XposedHelpers.getObjectField(frag, "mRelateRecommendMap");
+            if (map instanceof Map) {
+                ((Map<?, ?>) map).clear();
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            XposedHelpers.setBooleanField(frag, "mNeedScrollToRecommendGroup", false);
+        } catch (Throwable ignored) {
+        }
+        try {
+            XposedHelpers.setObjectField(frag, "mHotCollectionResult", null);
+        } catch (Throwable ignored) {
+        }
+        try {
+            Object hotView = XposedHelpers.getObjectField(frag, "mHotCollectionView");
+            if (hotView instanceof View) {
+                collapseOrchardBanner((View) hotView);
+            }
+        } catch (Throwable ignored) {
         }
     }
 

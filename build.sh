@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")" && pwd)"
 BUILD_DIR="$ROOT_DIR/build"
 LIBS_DIR="$ROOT_DIR/libs"
-OUT_APK="$ROOT_DIR/FuckAd-v1.1.9.apk"
+OUT_APK="$ROOT_DIR/FuckAd-v1.2.0.apk"
 KEYSTORE="$ROOT_DIR/debug.keystore"
 
 rm -rf "$BUILD_DIR"
