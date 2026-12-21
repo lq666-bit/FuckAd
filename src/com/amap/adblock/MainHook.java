@@ -154,15 +154,24 @@ public class MainHook implements IXposedHookLoadPackage {
             Collections.synchronizedMap(new WeakHashMap<>());
     private static final Set<View> WATCHED_AJX =
             Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
+    private static final Map<View, ViewTreeObserver> ATTACHED_VTOS =
+            Collections.synchronizedMap(new WeakHashMap<>());
     private static final Map<View, Runnable> PENDING_PRUNE =
             Collections.synchronizedMap(new WeakHashMap<>());
-    private static final Map<View, Long> LAST_SCROLL_SCHEDULE =
+    private static final Map<View, Long> LAST_PRUNE_AT =
+            Collections.synchronizedMap(new WeakHashMap<>());
+    private static final Map<View, Long> FIRST_ATTACH_AT =
             Collections.synchronizedMap(new WeakHashMap<>());
     private static final Map<View, Boolean> HIDDEN_VIEWS =
             Collections.synchronizedMap(new WeakHashMap<>());
+    private static final Map<View, Boolean> LOCKED_HIDDEN = new WeakHashMap<>();
+    private static volatile boolean hasLockedHidden = false;
     private static final Set<String> LOGGED_EVENTS =
             Collections.synchronizedSet(new HashSet<>());
+    private static final Set<String> DUMPED_PAGES =
+            Collections.synchronizedSet(new HashSet<>());
     private static final int MAX_LOGGED_EVENTS = 256;
+    private static final long[] PRUNE_WAVE_DELAYS_MS = new long[]{0L, 220L, 600L, 1300L, 2500L};
 
     private static void log(String msg) {
         XposedBridge.log(TAG + msg);
@@ -192,7 +201,35 @@ public class MainHook implements IXposedHookLoadPackage {
         hookSplash(cl);
         hookBottomTabs(cl);
         hookSearchBar(cl);
+        hookVisibilityLock();
         hookAjxPages(cl);
+    }
+
+    private void hookVisibilityLock() {
+        try {
+            XposedHelpers.findAndHookMethod(View.class, "setVisibility", int.class, new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    if (!hasLockedHidden || Looper.myLooper() != Looper.getMainLooper()) {
+                        return;
+                    }
+                    Object self = param.thisObject;
+                    if (!(self instanceof View)) return;
+                    int vis = (Integer) param.args[0];
+                    if (vis == View.GONE) return;
+                    boolean locked;
+                    synchronized (LOCKED_HIDDEN) {
+                        locked = Boolean.TRUE.equals(LOCKED_HIDDEN.get(self));
+                    }
+                    if (locked) {
+                        param.args[0] = View.GONE;
+                    }
+                }
+            });
+            log("Hooked View.setVisibility lock");
+        } catch (Throwable t) {
+            logErr("hookVisibilityLock", t);
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -429,8 +466,7 @@ public class MainHook implements IXposedHookLoadPackage {
                                 AJX_URLS.put(v, url);
                                 logOnce("ajx:" + url, "AJX load url=" + url);
                                 attachAjxWatcher(v);
-                                schedulePrune(v, 300);
-                                schedulePrune(v, 900);
+                                schedulePruneWave(v);
                             }
                         }
                     });
@@ -451,8 +487,7 @@ public class MainHook implements IXposedHookLoadPackage {
                     if (param.thisObject instanceof View) {
                         View v = (View) param.thisObject;
                         attachAjxWatcher(v);
-                        schedulePrune(v, 350);
-                        schedulePrune(v, 1100);
+                        schedulePruneWave(v);
                     }
                 }
             });
@@ -462,7 +497,7 @@ public class MainHook implements IXposedHookLoadPackage {
                         @Override
                         protected void afterHookedMethod(MethodHookParam param) {
                             if (param.thisObject instanceof View) {
-                                schedulePrune((View) param.thisObject, 80);
+                                schedulePruneThrottled((View) param.thisObject, 60L);
                             }
                         }
                     });
@@ -475,39 +510,30 @@ public class MainHook implements IXposedHookLoadPackage {
     }
 
     private void attachAjxWatcher(final View root) {
-        if (root == null || !WATCHED_AJX.add(root)) {
+        if (root == null) {
             return;
         }
+        final boolean firstWatch = WATCHED_AJX.add(root);
         Runnable attach = new Runnable() {
             @Override
             public void run() {
                 try {
-                    ViewTreeObserver vto = root.getViewTreeObserver();
-                    vto.addOnGlobalLayoutListener(new ViewTreeObserver.OnGlobalLayoutListener() {
-                        @Override
-                        public void onGlobalLayout() {
-                            schedulePrune(root, 140);
-                        }
-                    });
-                    // Catch RecyclerView / AjxList / Scroller / SpringScrollView lazy binding during scroll
-                    vto.addOnScrollChangedListener(new ViewTreeObserver.OnScrollChangedListener() {
-                        @Override
-                        public void onScrollChanged() {
-                            schedulePruneThrottled(root, 70);
-                        }
-                    });
+                    attachVtoListenersIfNeeded(root);
+                    if (!firstWatch) return;
+                    FIRST_ATTACH_AT.put(root, android.os.SystemClock.uptimeMillis());
                     root.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
                         @Override
                         public void onViewAttachedToWindow(View v) {
-                            schedulePrune(v, 180);
-                            schedulePrune(v, 700);
-                            schedulePrune(v, 1500);
+                            FIRST_ATTACH_AT.put(v, android.os.SystemClock.uptimeMillis());
+                            attachVtoListenersIfNeeded(v);
+                            schedulePruneWave(v);
                         }
 
                         @Override
                         public void onViewDetachedFromWindow(View v) {
                             Runnable r = PENDING_PRUNE.remove(v);
                             if (r != null) MAIN.removeCallbacks(r);
+                            ATTACHED_VTOS.remove(v);
                         }
                     });
                 } catch (Throwable t) {
@@ -522,37 +548,87 @@ public class MainHook implements IXposedHookLoadPackage {
         }
     }
 
-    private void schedulePruneThrottled(final View root, long minIntervalMs) {
-        if (root == null) return;
-        long now = android.os.SystemClock.uptimeMillis();
-        Long last = LAST_SCROLL_SCHEDULE.get(root);
-        if (last != null && now - last < minIntervalMs && PENDING_PRUNE.containsKey(root)) {
-            return;
+    private void attachVtoListenersIfNeeded(final View root) {
+        try {
+            ViewTreeObserver vto = root.getViewTreeObserver();
+            if (vto == null || !vto.isAlive()) return;
+            ViewTreeObserver prev = ATTACHED_VTOS.get(root);
+            if (prev == vto) return;
+            ATTACHED_VTOS.put(root, vto);
+
+            vto.addOnGlobalLayoutListener(new ViewTreeObserver.OnGlobalLayoutListener() {
+                @Override
+                public void onGlobalLayout() {
+                    // Throttle (NOT debounce) so continuous AJX3 layouts don't starve pruning
+                    schedulePruneThrottled(root, 120L);
+                }
+            });
+            // Catch RecyclerView / AjxList / Scroller / SpringScrollView lazy binding during scroll
+            vto.addOnScrollChangedListener(new ViewTreeObserver.OnScrollChangedListener() {
+                @Override
+                public void onScrollChanged() {
+                    schedulePruneThrottled(root, 70L);
+                }
+            });
+        } catch (Throwable t) {
+            logErr("attachVtoListeners", t);
         }
-        LAST_SCROLL_SCHEDULE.put(root, now);
-        schedulePrune(root, 40);
     }
 
-    private void schedulePrune(final View root, long delayMs) {
+    /**
+     * Fires multiple independent prune passes that do NOT cancel each other,
+     * covering initial cached hydration (0ms) and delayed network re-renders.
+     */
+    private void schedulePruneWave(final View root) {
         if (root == null) return;
-        Runnable old = PENDING_PRUNE.get(root);
-        if (old != null) {
-            MAIN.removeCallbacks(old);
+        for (long delayMs : PRUNE_WAVE_DELAYS_MS) {
+            Runnable task = new Runnable() {
+                @Override
+                public void run() {
+                    runPruneSafe(root);
+                }
+            };
+            if (delayMs <= 0L && Looper.myLooper() == Looper.getMainLooper()) {
+                runPruneSafe(root);
+            } else {
+                MAIN.postDelayed(task, delayMs);
+            }
         }
+    }
+
+    /**
+     * True throttle: guarantees prune runs within minIntervalMs even under continuous
+     * layout or scroll events (prevents debounce starvation).
+     */
+    private void schedulePruneThrottled(final View root, long minIntervalMs) {
+        if (root == null) return;
+        if (PENDING_PRUNE.containsKey(root)) {
+            return;
+        }
+        long now = android.os.SystemClock.uptimeMillis();
+        Long last = LAST_PRUNE_AT.get(root);
+        long elapsed = last == null ? minIntervalMs : (now - last);
+        long delayMs = elapsed >= minIntervalMs ? 25L : Math.max(25L, minIntervalMs - elapsed);
+
         Runnable task = new Runnable() {
             @Override
             public void run() {
                 PENDING_PRUNE.remove(root);
-                if (!root.isAttachedToWindow()) return;
-                try {
-                    pruneRoot(root);
-                } catch (Throwable t) {
-                    logErr("pruneRoot", t);
-                }
+                runPruneSafe(root);
             }
         };
         PENDING_PRUNE.put(root, task);
         MAIN.postDelayed(task, delayMs);
+    }
+
+    private void runPruneSafe(View root) {
+        if (root == null || !root.isAttachedToWindow()) return;
+        LAST_PRUNE_AT.put(root, android.os.SystemClock.uptimeMillis());
+        try {
+            pruneRoot(root);
+        } catch (Throwable t) {
+            logErr("pruneRoot", t);
+        }
     }
 
     private void pruneRoot(View root) {
@@ -580,11 +656,94 @@ public class MainHook implements IXposedHookLoadPackage {
 
         if (isMine && !isHome) {
             pruneMinePage(root);
+            maybeDumpTree("mine", root, url);
         } else if (isHome) {
             pruneHomePage(root);
+            maybeDumpTree("home", root, url);
         } else if (isLooseFeed) {
             pruneLooseFeed(root);
+            maybeDumpTree("loose", root, url);
+        } else if (url != null && root.getHeight() > dp(root, 120f)) {
+            logOnce("unmatched_ajx:" + url,
+                    "AJX unmatched url=" + url + " size=" + root.getWidth() + "x" + root.getHeight()
+                            + " sample='" + sampleVisibleText(root, 3) + "'");
         }
+    }
+
+    private void maybeDumpTree(String pageType, View root, String url) {
+        if (root == null || root.getHeight() <= 0) return;
+        Long attachedAt = FIRST_ATTACH_AT.get(root);
+        long ageMs = attachedAt == null ? 9999L : (android.os.SystemClock.uptimeMillis() - attachedAt);
+        if (ageMs < 900L) return;
+
+        String dumpKey = pageType + ":" + (url != null ? url : root.getClass().getSimpleName());
+        if (!DUMPED_PAGES.add(dumpKey)) return;
+
+        int[] rootLoc = new int[2];
+        root.getLocationOnScreen(rootLoc);
+        StringBuilder sb = new StringBuilder();
+        sb.append("TREE_DUMP[").append(pageType).append("] url=").append(url)
+                .append(" root=").append(root.getClass().getSimpleName())
+                .append(" ").append(root.getWidth()).append("x").append(root.getHeight())
+                .append(" rootY=").append(rootLoc[1]);
+        log(sb.toString());
+
+        int[] count = new int[]{0};
+        dumpNode(root, 0, rootLoc[1], count, 90, 9);
+    }
+
+    private void dumpNode(View v, int depth, int rootScreenY, int[] count, int maxNodes, int maxDepth) {
+        if (v == null || count[0] >= maxNodes || depth > maxDepth) return;
+        int vis = v.getVisibility();
+        String txt = extractText(v);
+        boolean isGroup = v instanceof ViewGroup;
+        int childCount = isGroup ? ((ViewGroup) v).getChildCount() : 0;
+        String cls = v.getClass().getSimpleName();
+        boolean interesting = (txt != null && !txt.trim().isEmpty())
+                || cls.contains("RecyclerView")
+                || cls.contains("AjxList")
+                || cls.contains("Scroller")
+                || cls.contains("ScrollView")
+                || cls.contains("AmapAjxView")
+                || (isGroup && childCount >= 2 && depth <= 5);
+        if (interesting || depth <= 2) {
+            int[] loc = new int[2];
+            v.getLocationOnScreen(loc);
+            int relY = loc[1] - rootScreenY;
+            String visCh = vis == View.VISIBLE ? "V" : (vis == View.INVISIBLE ? "I" : "G");
+            String cleanTxt = "";
+            if (txt != null && !txt.trim().isEmpty()) {
+                cleanTxt = normalize(txt).replace('\n', ' ');
+                if (cleanTxt.length() > 32) cleanTxt = cleanTxt.substring(0, 32) + "...";
+            }
+            StringBuilder indent = new StringBuilder();
+            for (int i = 0; i < depth; i++) indent.append("  ");
+            log("  " + indent + cls + "[" + visCh + "] y=" + relY + " h=" + v.getHeight()
+                    + (Math.abs(v.getTranslationY()) > 0.5f ? " ty=" + Math.round(v.getTranslationY()) : "")
+                    + (isGroup ? " ch=" + childCount : "")
+                    + (!cleanTxt.isEmpty() ? " '" + cleanTxt + "'" : ""));
+            count[0]++;
+        }
+        if (isGroup) {
+            ViewGroup vg = (ViewGroup) v;
+            for (int i = 0; i < childCount && count[0] < maxNodes; i++) {
+                dumpNode(vg.getChildAt(i), depth + 1, rootScreenY, count, maxNodes, maxDepth);
+            }
+        }
+    }
+
+    private String sampleVisibleText(View root, int maxItems) {
+        List<TextHit> hits = new ArrayList<>();
+        collectTextViews(root, hits);
+        StringBuilder sb = new StringBuilder();
+        int n = Math.min(maxItems, hits.size());
+        for (int i = 0; i < n; i++) {
+            if (i > 0) sb.append(" | ");
+            String t = normalize(hits.get(i).text).replace('\n', ' ');
+            if (t.length() > 20) t = t.substring(0, 20);
+            sb.append(t);
+        }
+        return sb.toString();
     }
 
     // -------------------------------------------------------------------------
@@ -1010,20 +1169,33 @@ public class MainHook implements IXposedHookLoadPackage {
     private void restoreRecycledKeepViews(View root, String[] keepKeys) {
         if (HIDDEN_VIEWS.isEmpty()) return;
         List<View> toRestore = new ArrayList<>();
+        List<View> toReLock = new ArrayList<>();
         synchronized (HIDDEN_VIEWS) {
             for (View v : HIDDEN_VIEWS.keySet()) {
                 if (v == null || !isDescendantOf(v, root)) continue;
-                if (v.getVisibility() == View.GONE && containsAnyText(v, keepKeys)) {
-                    toRestore.add(v);
+                if (containsAnyText(v, keepKeys)) {
+                    if (v.getVisibility() == View.GONE) {
+                        toRestore.add(v);
+                    }
+                } else if (v.getVisibility() != View.GONE) {
+                    toReLock.add(v);
                 }
             }
         }
         for (View v : toRestore) {
+            synchronized (LOCKED_HIDDEN) {
+                LOCKED_HIDDEN.remove(v);
+                hasLockedHidden = !LOCKED_HIDDEN.isEmpty();
+            }
             v.setVisibility(View.VISIBLE);
             v.setAlpha(1f);
             HIDDEN_VIEWS.remove(v);
             logOnce("restore:" + v.getClass().getSimpleName(),
                     "Restored recycled keep view cls=" + v.getClass().getSimpleName());
+        }
+        for (View v : toReLock) {
+            v.setVisibility(View.GONE);
+            v.setAlpha(0f);
         }
     }
 
@@ -1123,6 +1295,10 @@ public class MainHook implements IXposedHookLoadPackage {
 
     private void hideView(View v) {
         if (v == null) return;
+        synchronized (LOCKED_HIDDEN) {
+            LOCKED_HIDDEN.put(v, Boolean.TRUE);
+            hasLockedHidden = true;
+        }
         v.setVisibility(View.GONE);
         v.setAlpha(0f);
         HIDDEN_VIEWS.put(v, Boolean.TRUE);
