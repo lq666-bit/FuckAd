@@ -779,6 +779,74 @@ public class MainHook implements IXposedHookLoadPackage {
                 }
             });
 
+            XposedHelpers.findAndHookMethod(feedFrag, "setDataList", List.class, new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    if (param.thisObject == null) return;
+                    if ("com.xiaomi.market.ui.update.UpdateListV2Fragment"
+                            .equals(param.thisObject.getClass().getName())) {
+                        if (param.args != null && param.args.length > 0 && param.args[0] instanceof List) {
+                            param.args[0] = filterUpdateComponents((List<?>) param.args[0], "setDataList");
+                        }
+                        clearUpdateFragmentRecommends(param.thisObject);
+                    }
+                }
+            });
+
+            XposedHelpers.findAndHookMethod(feedFrag, "setMComponentList", List.class, new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    if (param.thisObject == null) return;
+                    if ("com.xiaomi.market.ui.update.UpdateListV2Fragment"
+                            .equals(param.thisObject.getClass().getName())) {
+                        if (param.args != null && param.args.length > 0 && param.args[0] instanceof List) {
+                            param.args[0] = filterUpdateComponents((List<?>) param.args[0], "setMComponentList");
+                        }
+                        clearUpdateFragmentRecommends(param.thisObject);
+                    }
+                }
+            });
+
+            XposedHelpers.findAndHookMethod(feedFrag, "insertDataList", List.class, int.class, new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    if (param.thisObject == null) return;
+                    if ("com.xiaomi.market.ui.update.UpdateListV2Fragment"
+                            .equals(param.thisObject.getClass().getName())) {
+                        if (param.args != null && param.args.length > 0 && param.args[0] instanceof List) {
+                            param.args[0] = filterUpdateComponents((List<?>) param.args[0], "insertDataList");
+                        }
+                        clearUpdateFragmentRecommends(param.thisObject);
+                    }
+                }
+            });
+
+            XposedHelpers.findAndHookMethod(feedFrag, "parseResponseData",
+                    XposedHelpers.findClass("org.json.JSONObject", cl), boolean.class, new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            if (param.thisObject == null) return;
+                            if ("com.xiaomi.market.ui.update.UpdateListV2Fragment"
+                                    .equals(param.thisObject.getClass().getName())) {
+                                Object res = param.getResult();
+                                if (res instanceof List) {
+                                    param.setResult(filterUpdateComponents((List<?>) res, "parseResponseData"));
+                                }
+                                clearUpdateFragmentRecommends(param.thisObject);
+                            }
+                        }
+                    });
+
+            XposedHelpers.findAndHookMethod(feedFrag, "isLoadMoreEndGone", new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    if (param.thisObject != null && "com.xiaomi.market.ui.update.UpdateListV2Fragment"
+                            .equals(param.thisObject.getClass().getName())) {
+                        param.setResult(true);
+                    }
+                }
+            });
+
             XposedHelpers.findAndHookMethod(feedFrag, "loadSuccess", int.class,
                     XposedHelpers.findClass("org.json.JSONObject", cl), new XC_MethodHook() {
                         @Override
