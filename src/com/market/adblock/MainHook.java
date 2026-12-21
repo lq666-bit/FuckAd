@@ -1120,20 +1120,53 @@ public class MainHook implements IXposedHookLoadPackage {
         }
 
         // 4. Hook legacy UpdateListFragment (actual 应用升级 screen on 4.133.s.00!)
+        //    IMPORTANT: Do NOT NO-OP loadRecommendData/loadRecommendList/loadGridRecommend/onLoadFinished,
+        //    or mLoadingView ("努力加载中") stays stuck forever! Clear the result payloads instead.
         try {
             Class<?> legacyFrag = XposedHelpers.findClass("com.xiaomi.market.ui.UpdateListFragment", cl);
             for (Method m : legacyFrag.getDeclaredMethods()) {
                 String name = m.getName();
-                if ("loadGridRecommend".equals(name)
-                        || "loadRecommendData".equals(name)
-                        || "loadRecommendList".equals(name)
-                        || "loadRelatedApps".equals(name)
-                        || "initGridRecommend".equals(name)
-                        || name.startsWith("lambda$initGridViewModel$")
-                        || name.startsWith("lambda$initListViewModel$")
-                        || name.startsWith("lambda$initRelatedAppsViewModel$")
+                if (name.startsWith("lambda$initListViewModel$")
                         || name.startsWith("lambda$onLoadFinished$")) {
-                    XposedBridge.hookMethod(m, XC_MethodReplacement.DO_NOTHING);
+                    XposedBridge.hookMethod(m, new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            if (param.args != null && param.args.length > 0) {
+                                clearRecommendGroupResult(param.args[0]);
+                            }
+                            clearLegacyUpdateRecommends(param.thisObject);
+                        }
+
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            clearLegacyUpdateRecommends(param.thisObject);
+                        }
+                    });
+                } else if (name.startsWith("lambda$initGridViewModel$")) {
+                    XposedBridge.hookMethod(m, new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            if (param.args != null && param.args.length > 0) {
+                                clearGridResult(param.args[0]);
+                            }
+                            clearLegacyUpdateRecommends(param.thisObject);
+                        }
+
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            clearLegacyUpdateRecommends(param.thisObject);
+                        }
+                    });
+                } else if (name.startsWith("lambda$initRelatedAppsViewModel$")) {
+                    XposedBridge.hookMethod(m, new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            if (param.args != null && param.args.length >= 2) {
+                                clearRelatedAppsResult(param.args[1]);
+                            }
+                            clearLegacyUpdateRecommends(param.thisObject);
+                        }
+                    });
                 } else if ("onCreateView".equals(name)
                         || "onResume".equals(name)
                         || "onActivityCreated".equals(name)
@@ -1162,9 +1195,32 @@ public class MainHook implements IXposedHookLoadPackage {
                     });
                 }
             }
-            log("Hooked UpdateListFragment (legacy)");
+            log("Hooked UpdateListFragment (legacy, non-blocking)");
         } catch (Throwable t) {
             logErr("hookUpdateListFragment", t);
+        }
+
+        // 4b. Hook UpdateListRvAdapter directly — cleanest, zero-spinner, zero-leak cut
+        try {
+            Class<?> rvAdapterCls = XposedHelpers.findClass("com.xiaomi.market.ui.UpdateListRvAdapter", cl);
+            for (Method m : rvAdapterCls.getDeclaredMethods()) {
+                String name = m.getName();
+                if ("generateRecommendGroupItems".equals(name)
+                        || "generateVerticalRecommendItems".equals(name)
+                        || "addRelatedRecommend".equals(name)) {
+                    XposedBridge.hookMethod(m, XC_MethodReplacement.DO_NOTHING);
+                } else if ("setRecommendData".equals(name) && m.getParameterCount() == 1) {
+                    XposedBridge.hookMethod(m, new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            clearRecommendGroupResult(param.args[0]);
+                        }
+                    });
+                }
+            }
+            log("Hooked UpdateListRvAdapter");
+        } catch (Throwable t) {
+            logErr("hookUpdateListRvAdapter", t);
         }
 
         // 5. Hook UpdateListActivity for banner cleanup
@@ -1242,6 +1298,45 @@ public class MainHook implements IXposedHookLoadPackage {
             if (v != null) {
                 collapseOrchardBanner(v);
             }
+        }
+    }
+
+    private void clearRecommendGroupResult(Object res) {
+        if (res == null) return;
+        try {
+            Object list = XposedHelpers.getObjectField(res, "recommendGroupList");
+            if (list instanceof List) {
+                ((List<?>) list).clear();
+            } else {
+                XposedHelpers.setObjectField(res, "recommendGroupList", new ArrayList<>());
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void clearGridResult(Object res) {
+        if (res == null) return;
+        try {
+            Object list = XposedHelpers.getObjectField(res, "grids");
+            if (list instanceof List) {
+                ((List<?>) list).clear();
+            } else {
+                XposedHelpers.setObjectField(res, "grids", new ArrayList<>());
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void clearRelatedAppsResult(Object res) {
+        if (res == null) return;
+        try {
+            Object list = XposedHelpers.getObjectField(res, "recommendAppList");
+            if (list instanceof List) {
+                ((List<?>) list).clear();
+            } else {
+                XposedHelpers.setObjectField(res, "recommendAppList", new ArrayList<>());
+            }
+        } catch (Throwable ignored) {
         }
     }
 
