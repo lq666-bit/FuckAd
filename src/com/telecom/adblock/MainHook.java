@@ -39,15 +39,18 @@ public class MainHook {
     static final String TAG = "[TelecomAdBlock] ";
     private static final String TARGET_PKG = "com.ct.client";
     private static final String SPLASH_ACTIVITY = "com.ct.client.activity.SplashActivity";
+    private static final String WARM_START_ACTIVITY = "com.ct.client.push.WarmStartActivity";
     private static final String MAIN_ACTIVITY = "com.ct.client.activity.MainActivity";
 
     private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
-    private static final long[] SPLASH_RETRY_DELAYS_MS = {0L, 30L, 80L, 150L, 260L, 420L, 650L};
+    private static final long MAX_SPLASH_POLL_MS = 8000L;
 
     private static volatile boolean earlyInstalled = false;
     private static volatile boolean isSplashActive = false;
+    private static volatile boolean splashAdSeen = false;
     private static volatile long splashStartMs = 0L;
-    private static volatile boolean splashSkipTriggered = false;
+    private static volatile long lastSkipClickMs = 0L;
+    private static volatile boolean splashInfoLogged = false;
     private static volatile boolean idsResolved = false;
 
     // Splash resource IDs (resolved dynamically via getIdentifier)
@@ -138,14 +141,17 @@ public class MainHook {
                         return;
                     }
                     String name = activity.getClass().getName();
-                    if (SPLASH_ACTIVITY.equals(name)) {
+                    if (isSplashActivity(name)) {
                         ensureIds(activity);
                         isSplashActive = true;
+                        splashAdSeen = false;
                         splashStartMs = SystemClock.uptimeMillis();
-                        splashSkipTriggered = false;
-                        XposedBridge.log(TAG + "SplashActivity active");
+                        lastSkipClickMs = 0L;
+                        splashInfoLogged = false;
+                        XposedBridge.log(TAG + "Splash active: " + name);
                     } else if (MAIN_ACTIVITY.equals(name)) {
                         isSplashActive = false;
+                        splashAdSeen = false;
                     }
                 }
 
@@ -155,8 +161,8 @@ public class MainHook {
                     if (activity == null) {
                         return;
                     }
-                    if (SPLASH_ACTIVITY.equals(activity.getClass().getName())) {
-                        scheduleSplashSkip(activity);
+                    if (isSplashActivity(activity.getClass().getName())) {
+                        scheduleSplashPoll(activity, 0L);
                     }
                 }
             });
@@ -169,12 +175,16 @@ public class MainHook {
                         return;
                     }
                     String name = activity.getClass().getName();
-                    if (SPLASH_ACTIVITY.equals(name) && !splashSkipTriggered) {
+                    if (isSplashActivity(name)) {
                         ensureIds(activity);
                         isSplashActive = true;
-                        scheduleSplashSkip(activity);
+                        if (splashStartMs == 0L) {
+                            splashStartMs = SystemClock.uptimeMillis();
+                        }
+                        scheduleSplashPoll(activity, 0L);
                     } else if (MAIN_ACTIVITY.equals(name)) {
                         isSplashActive = false;
+                        splashAdSeen = false;
                     }
                 }
             });
@@ -183,8 +193,9 @@ public class MainHook {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
                     Activity activity = (Activity) param.thisObject;
-                    if (activity != null && SPLASH_ACTIVITY.equals(activity.getClass().getName())) {
+                    if (activity != null && isSplashActivity(activity.getClass().getName())) {
                         isSplashActive = false;
+                        splashAdSeen = false;
                     }
                 }
             });
@@ -195,14 +206,25 @@ public class MainHook {
         }
     }
 
-    private static void scheduleSplashSkip(final Activity activity) {
-        for (long delay : SPLASH_RETRY_DELAYS_MS) {
-            MAIN_HANDLER.postDelayed(() -> attemptSplashSkip(activity), delay);
-        }
+    private static boolean isSplashActivity(String name) {
+        return SPLASH_ACTIVITY.equals(name) || WARM_START_ACTIVITY.equals(name);
+    }
+
+    private static void scheduleSplashPoll(final Activity activity, long delayMs) {
+        MAIN_HANDLER.postDelayed(() -> attemptSplashSkip(activity), delayMs);
     }
 
     private static void attemptSplashSkip(Activity activity) {
-        if (!isSplashActive || splashSkipTriggered || activity == null || activity.isFinishing()) {
+        if (!isSplashActive || activity == null || activity.isFinishing()) {
+            return;
+        }
+        long now = SystemClock.uptimeMillis();
+        long elapsed = now - splashStartMs;
+        if (elapsed > MAX_SPLASH_POLL_MS) {
+            if (!splashInfoLogged) {
+                splashInfoLogged = true;
+                XposedBridge.log(TAG + "Splash poll timeout (" + elapsed + "ms), adSeen=" + splashAdSeen);
+            }
             return;
         }
         try {
@@ -218,28 +240,51 @@ public class MainHook {
                     || (skipBtn != null && skipBtn.getVisibility() == View.VISIBLE);
 
             if (adVisible) {
+                splashAdSeen = true;
                 hideSplashPromoViews(activity, shareBtn, linkBox);
             }
 
-            if (skipBtn == null) {
-                skipBtn = findSkipViewByText(activity.getWindow() != null
+            if (skipBtn == null || skipBtn.getVisibility() != View.VISIBLE) {
+                View textSkip = findSkipViewByText(activity.getWindow() != null
                         ? activity.getWindow().getDecorView() : null);
+                if (textSkip != null) {
+                    skipBtn = textSkip;
+                    splashAdSeen = true;
+                }
             }
 
-            if (skipBtn != null) {
-                long elapsed = SystemClock.uptimeMillis() - splashStartMs;
+            if (!splashInfoLogged && (adVisible || elapsed >= 1200L)) {
+                splashInfoLogged = true;
+                XposedBridge.log(TAG + "Splash state @" + elapsed + "ms:"
+                        + " adVisible=" + adVisible
+                        + " skip=" + (skipBtn == null ? "null"
+                        : ("vis=" + skipBtn.getVisibility() + ",click=" + skipBtn.hasOnClickListeners()))
+                        + " share=" + (shareBtn == null ? "null" : shareBtn.getVisibility())
+                        + " link=" + (linkBox == null ? "null" : linkBox.getVisibility()));
+            }
+
+            if (skipBtn != null && (now - lastSkipClickMs >= 250L)) {
                 boolean canClick = skipBtn.getVisibility() == View.VISIBLE
                         || (skipBtn.hasOnClickListeners() && elapsed >= 150L);
                 if (canClick) {
-                    splashSkipTriggered = true;
+                    lastSkipClickMs = now;
                     boolean clicked = skipBtn.performClick();
-                    XposedBridge.log(TAG + "Skipped splash ad via btSkip clicked=" + clicked
+                    if (!clicked && skipBtn.isEnabled()) {
+                        skipBtn.callOnClick();
+                    }
+                    XposedBridge.log(TAG + "Triggered skip click=" + clicked
                             + " vis=" + skipBtn.getVisibility()
                             + " elapsed=" + elapsed + "ms");
                 }
             }
         } catch (Throwable t) {
             XposedBridge.log(TAG + "attemptSplashSkip failed: " + t);
+        }
+
+        // Keep polling while SplashActivity is still on screen (stops as soon as MainActivity starts)
+        if (isSplashActive && !activity.isFinishing()) {
+            long nextDelay = elapsed < 600L ? 40L : (elapsed < 2500L ? 100L : 200L);
+            scheduleSplashPoll(activity, nextDelay);
         }
     }
 
@@ -451,7 +496,9 @@ public class MainHook {
     private static String findSplashStackFrame() {
         for (StackTraceElement el : Thread.currentThread().getStackTrace()) {
             String cls = el.getClassName();
-            if (cls.startsWith(SPLASH_ACTIVITY)) {
+            if (cls.startsWith(SPLASH_ACTIVITY)
+                    || cls.startsWith(WARM_START_ACTIVITY)
+                    || (splashAdSeen && "android.os.CountDownTimer".equals(cls))) {
                 return cls + "." + el.getMethodName();
             }
         }
