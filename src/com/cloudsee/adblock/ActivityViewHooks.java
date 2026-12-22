@@ -262,9 +262,6 @@ final class ActivityViewHooks {
                     new XC_MethodHook() {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam param) {
-                            if (!isSplashActive) {
-                                return;
-                            }
                             long uptimeMillis = (long) param.args[1];
                             long now = SystemClock.uptimeMillis();
                             long delay = uptimeMillis - now;
@@ -535,7 +532,7 @@ final class ActivityViewHooks {
                         nsvContentId = activity.getResources().getIdentifier("nsv_content", "id", TARGET_PKG);
                         int sbId = activity.getResources().getIdentifier("status_bar_height", "dimen", "android");
                         int sbHeight = sbId > 0 ? activity.getResources().getDimensionPixelSize(sbId) : 0;
-                        int extraTop = (int) (8 * activity.getResources().getDisplayMetrics().density);
+                        int extraTop = (int) (20 * activity.getResources().getDisplayMetrics().density);
                         statusBarPadTop = sbHeight + extraTop;
                         mainIdsResolved = true;
                     }

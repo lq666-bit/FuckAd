@@ -25,6 +25,7 @@ public class MainHook {
     private static final String TARGET_PACKAGE = "com.jovetech.CloudSee.temp";
     private static final Set<ClassLoader> HOOKED_LOADERS =
             Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
+    private static volatile boolean earlyInstalled = false;
 
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
         if (!TARGET_PACKAGE.equals(lpparam.packageName)) {
@@ -32,8 +33,17 @@ public class MainHook {
         }
         XposedBridge.log(TAG + "Loaded process: " + lpparam.processName);
 
-        ActivityViewHooks.install();
+        installEarly();
         tryAttachUnpackedLoader(lpparam.classLoader);
+    }
+
+    /** Install system/Activity/Handler hooks without needing the target class loader. */
+    public static synchronized void installEarly() {
+        if (earlyInstalled) {
+            return;
+        }
+        earlyInstalled = true;
+        ActivityViewHooks.install();
         installUnpackListeners();
     }
 

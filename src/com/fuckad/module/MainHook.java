@@ -14,6 +14,34 @@ public class MainHook extends XposedModule {
     public void onModuleLoaded(ModuleLoadedParam param) {
         currentProcessName = param.getProcessName() == null ? "" : param.getProcessName();
         XposedBridge.init(this, currentProcessName);
+
+        // CloudSee is heavily packed: install its system/Activity/Handler hooks as early
+        // as possible so the splash activity and its timers are covered on cold start.
+        if (Prefs.PKG_CLOUDSEE.equals(currentProcessName)
+                && Prefs.isEnabledInHook(Prefs.PKG_CLOUDSEE)) {
+            try {
+                com.cloudsee.adblock.MainHook.installEarly();
+            } catch (Throwable t) {
+                XposedBridge.log(TAG + "CloudSee early install failed: " + t);
+            }
+        }
+    }
+
+    @Override
+    public void onPackageLoaded(PackageLoadedParam param) {
+        if (param == null || !Prefs.PKG_CLOUDSEE.equals(param.getPackageName())) {
+            return;
+        }
+        if (!Prefs.isEnabledInHook(Prefs.PKG_CLOUDSEE)) {
+            return;
+        }
+        try {
+            // Older callback than onPackageReady; gives CloudSee's splash activity hooks
+            // the best chance to be in place before the cold-start activity is created.
+            com.cloudsee.adblock.MainHook.installEarly();
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + "CloudSee early package-loaded install failed: " + t);
+        }
     }
 
     @Override
