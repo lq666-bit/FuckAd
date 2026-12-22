@@ -345,31 +345,25 @@ final class ActivityViewHooks {
         }
 
         try {
-            XposedHelpers.findAndHookMethod(
-                    View.class,
-                    "setVisibility",
-                    int.class,
-                    new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) {
-                            int vis = (int) param.args[0];
-                            if (vis == View.GONE) {
-                                return;
-                            }
-                            View view = (View) param.thisObject;
-                            if (view != null) {
-                                int viewId = view.getId();
-                                if (viewId != View.NO_ID && HIDDEN_MAIN_VIEW_IDS.contains(viewId)) {
-                                    param.args[0] = View.GONE;
-                                    return;
-                                }
-                                String name = view.getClass().getName();
-                                if (startsWithAny(name, AD_PACKAGE_PREFIXES) && !isSkipOrCloseView(name)) {
-                                    param.args[0] = View.GONE;
-                                }
-                            }
+            java.lang.reflect.Method setVis = View.class.getDeclaredMethod("setVisibility", int.class);
+            XposedBridge.hookFast(setVis, chain -> {
+                Object vis = chain.getArg(0);
+                if (vis instanceof Integer && (Integer) vis != View.GONE) {
+                    Object self = chain.getThisObject();
+                    if (self instanceof View) {
+                        View view = (View) self;
+                        int viewId = view.getId();
+                        if (viewId != View.NO_ID && HIDDEN_MAIN_VIEW_IDS.contains(viewId)) {
+                            return chain.proceed(new Object[]{View.GONE});
                         }
-                    });
+                        String name = view.getClass().getName();
+                        if (startsWithAny(name, AD_PACKAGE_PREFIXES) && !isSkipOrCloseView(name)) {
+                            return chain.proceed(new Object[]{View.GONE});
+                        }
+                    }
+                }
+                return chain.proceed();
+            });
         } catch (Throwable t) {
             XposedBridge.log(MainHook.TAG + "Hook View.setVisibility failed: " + t);
         }

@@ -53,6 +53,22 @@ public final class XposedBridge {
         }
     }
 
+    public static XC_MethodHook.Unhook hookFast(final Executable hookMethod, final XposedInterface.Hooker hooker) {
+        final XposedModule m = module;
+        if (m == null || hookMethod == null || hooker == null) {
+            return new XC_MethodHook.Unhook(null);
+        }
+        if (hookMethod instanceof Method) {
+            ((Method) hookMethod).setAccessible(true);
+        } else if (hookMethod instanceof Constructor) {
+            ((Constructor<?>) hookMethod).setAccessible(true);
+        }
+        XposedInterface.HookHandle handle = m.hook(hookMethod)
+                .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                .intercept(hooker);
+        return new XC_MethodHook.Unhook(handle);
+    }
+
     public static XC_MethodHook.Unhook hookMethod(final Executable hookMethod, final XC_MethodHook callback) {
         final XposedModule m = module;
         if (m == null || hookMethod == null || callback == null) {

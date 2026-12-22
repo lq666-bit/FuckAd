@@ -13,6 +13,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -208,7 +209,20 @@ public class MainHook {
     private static final Set<String> DUMPED_PAGES =
             Collections.synchronizedSet(new HashSet<>());
     private static final int MAX_LOGGED_EVENTS = 256;
-    private static final long[] PRUNE_WAVE_DELAYS_MS = new long[]{0L, 60L, 160L, 400L, 800L, 1500L, 2600L};
+    private static final boolean ENABLE_TREE_DUMP = false;
+    private static final int FLAG_HOME_KEEP = 1;
+    private static final int FLAG_MINE_KEEP = 1 << 1;
+    private static final int FLAG_BOTTOM_NAV = 1 << 2;
+    private static final int FLAG_HOME_KEEP_DONE = 1 << 3;
+    private static final int FLAG_MINE_KEEP_DONE = 1 << 4;
+    private static final int FLAG_BOTTOM_NAV_DONE = 1 << 5;
+    private static final Map<View, Integer> IDLE_STREAK =
+            Collections.synchronizedMap(new WeakHashMap<>());
+    private final IdentityHashMap<View, Integer> subtreeFlagCache = new IdentityHashMap<>();
+    private final IdentityHashMap<View, String> textCache = new IdentityHashMap<>();
+    private static final String NO_TEXT = "";
+
+    private static final long[] PRUNE_WAVE_DELAYS_MS = new long[]{0L, 80L, 220L, 550L, 1200L, 2200L};
 
     private static void log(String msg) {
         XposedBridge.log(TAG + msg);
@@ -243,44 +257,71 @@ public class MainHook {
 
     /**
      * Label.setText() only calls invalidate() (NOT requestLayout()), so onGlobalLayout does NOT
-     * fire when AJX3 fills text into a pre-sized Label. Marking the owning AmapAjxView dirty here
-     * lets onPreDraw() prune/shift that exact frame BEFORE the GPU renders it (zero flash!).
+     * fire when AJX3 fills text into a pre-sized Label. Uses a zero-allocation libxposed API 102
+     * interceptor with fast length/keyword pre-filtering and a single WATCHED_AJX lock.
      */
     private void hookLabelDirtyTrigger(ClassLoader cl) {
         try {
             Class<?> labelCls = XposedHelpers.findClass(
                     "com.autonavi.minimap.ajx3.widget.view.Label", cl);
-            XposedHelpers.findAndHookMethod(labelCls, "setText", String.class, new XC_MethodHook() {
-                @Override
-                protected void afterHookedMethod(MethodHookParam param) {
-                    if (WATCHED_AJX.isEmpty() || Looper.myLooper() != Looper.getMainLooper()) {
-                        return;
-                    }
-                    if (!(param.args[0] instanceof String)) return;
-                    String s = (String) param.args[0];
-                    if (s.isEmpty() || s.length() > 40) return;
-                    if (!isTriggerText(s)) return;
+            Method setText = labelCls.getDeclaredMethod("setText", String.class);
+            setText.setAccessible(true);
+            XposedBridge.hookFast(setText, chain -> {
+                Object ret = chain.proceed();
+                if (WATCHED_AJX.isEmpty() || Looper.myLooper() != Looper.getMainLooper()) {
+                    return ret;
+                }
+                Object arg0 = chain.getArg(0);
+                if (!(arg0 instanceof String)) return ret;
+                String s = (String) arg0;
+                int len = s.length();
+                if (len == 0 || len > 40) return ret;
+                if (!fastIsTriggerText(s)) return ret;
 
-                    Object self = param.thisObject;
-                    if (!(self instanceof View)) return;
-                    View cur = (View) self;
+                Object self = chain.getThisObject();
+                if (!(self instanceof View)) return ret;
+                View cur = (View) self;
+                View hit = null;
+                synchronized (WATCHED_AJX) {
                     for (int depth = 0; depth < 24 && cur != null; depth++) {
-                        if (WATCHED_AJX.contains(cur) && !cur.getClass().getName().contains("NewQuickServiceView")) {
-                            String url = AJX_URLS.get(cur);
-                            if (url == null || !isExcludedUrl(url.toLowerCase())) {
-                                DIRTY_ROOTS.put(cur, Boolean.TRUE);
-                            }
+                        if (WATCHED_AJX.contains(cur)
+                                && !cur.getClass().getName().contains("NewQuickServiceView")) {
+                            hit = cur;
                             break;
                         }
                         if (!(cur.getParent() instanceof View)) break;
                         cur = (View) cur.getParent();
                     }
                 }
+                if (hit != null) {
+                    String url = AJX_URLS.get(hit);
+                    if (url == null || !isExcludedUrl(url.toLowerCase())) {
+                        IDLE_STREAK.remove(hit);
+                        DIRTY_ROOTS.put(hit, Boolean.TRUE);
+                    }
+                }
+                return ret;
             });
-            log("Hooked Label.setText dirty trigger");
+            log("Hooked Label.setText fast dirty trigger");
         } catch (Throwable t) {
             logErr("hookLabelDirtyTrigger", t);
         }
+    }
+
+    private boolean fastIsTriggerText(String raw) {
+        // Quick keyword check avoids normalize() / regex / StringBuilder on 95%+ of map/UI labels.
+        if (raw.indexOf('榜') >= 0 || raw.indexOf('°') >= 0) {
+            return isTriggerText(raw);
+        }
+        return raw.contains("足迹") || raw.contains("订单") || raw.contains("钱包卡券") || raw.contains("借钱")
+                || raw.contains("问问") || raw.contains("猜你喜欢")
+                || raw.contains("关注") || raw.contains("推荐") || raw.contains("附近")
+                || raw.contains("成为车主") || raw.contains("顺路接送") || raw.contains("水豚噜噜")
+                || raw.contains("语音包") || raw.contains("车标") || raw.contains("全景地图")
+                || raw.contains("达人任务") || raw.contains("达人权益") || raw.contains("今日天气")
+                || raw.contains("空气优") || raw.contains("空气良") || raw.contains("周末出游")
+                || raw.contains("休闲玩乐") || raw.contains("去看看") || raw.contains("高德指南")
+                || raw.contains("抢先用") || raw.contains("沉浸体验") || raw.contains("首单奖");
     }
 
     private boolean isTriggerText(String raw) {
@@ -721,16 +762,20 @@ public class MainHook {
                     return;
                 }
                 if (!root.isShown()) return;
-                schedulePruneThrottled(root, 140L);
+                Integer streak = IDLE_STREAK.get(root);
+                long interval = (streak != null && streak >= 2) ? 600L : 140L;
+                schedulePruneThrottled(root, interval);
             };
-            // Throttle scroll pruning instead of marking dirty on every single frame
+            // Adaptive scroll throttle: when settled (2+ idle passes), back off to 850ms
             final ViewTreeObserver.OnScrollChangedListener scrollListener = () -> {
                 if (!root.isAttachedToWindow()) {
                     detachVtoListeners(root);
                     return;
                 }
                 if (!root.isShown()) return;
-                schedulePruneThrottled(root, 200L);
+                Integer streak = IDLE_STREAK.get(root);
+                long interval = (streak != null && streak >= 2) ? 850L : 200L;
+                schedulePruneThrottled(root, interval);
             };
             // Run synchronously before GPU draw ONLY when Label.setText flagged a trigger word
             final ViewTreeObserver.OnPreDrawListener preDrawListener = () -> {
@@ -821,10 +866,21 @@ public class MainHook {
         lastPruneChanged = false;
         if (root == null || !root.isAttachedToWindow() || !root.isShown()) return;
         LAST_PRUNE_AT.put(root, android.os.SystemClock.uptimeMillis());
+        subtreeFlagCache.clear();
+        textCache.clear();
         try {
             pruneRoot(root);
+            if (lastPruneChanged) {
+                IDLE_STREAK.put(root, 0);
+            } else {
+                Integer prev = IDLE_STREAK.get(root);
+                IDLE_STREAK.put(root, prev == null ? 1 : Math.min(prev + 1, 10));
+            }
         } catch (Throwable t) {
             logErr("pruneRoot", t);
+        } finally {
+            subtreeFlagCache.clear();
+            textCache.clear();
         }
     }
 
@@ -882,7 +938,7 @@ public class MainHook {
     }
 
     private void maybeDumpTree(String pageType, View root, String url) {
-        if (root == null || root.getHeight() <= 0) return;
+        if (!ENABLE_TREE_DUMP || root == null || root.getHeight() <= 0) return;
         Long attachedAt = FIRST_ATTACH_AT.get(root);
         long ageMs = attachedAt == null ? 9999L : (android.os.SystemClock.uptimeMillis() - attachedAt);
         if (ageMs < 900L) return;
@@ -1516,10 +1572,52 @@ public class MainHook {
         return Math.round(loc[1] - v.getTranslationY());
     }
 
+    private String extractTextCached(View v) {
+        if (v == null) return null;
+        String cached = textCache.get(v);
+        if (cached != null) {
+            return cached == NO_TEXT ? null : cached;
+        }
+        String raw = extractText(v);
+        textCache.put(v, raw == null ? NO_TEXT : raw);
+        return raw;
+    }
+
+    private int getSubtreeFlag(View v, int flagBit, int doneBit, String[] keys, boolean isBottomNav) {
+        if (v == null) return 0;
+        Integer cached = subtreeFlagCache.get(v);
+        int bits = cached == null ? 0 : cached;
+        if ((bits & doneBit) != 0) {
+            return bits & flagBit;
+        }
+        boolean hit = false;
+        if (isBottomNav) {
+            hit = containsExactOrShortText(v, "首页", 4)
+                    && containsExactOrShortText(v, "打车", 4)
+                    && containsExactOrShortText(v, "我的", 4);
+        } else {
+            String txt = extractTextCached(v);
+            if (txt != null && (isAnyContained(txt, keys) || isAnyContained(stripSpaces(txt), keys))) {
+                hit = true;
+            } else if (v instanceof ViewGroup) {
+                ViewGroup vg = (ViewGroup) v;
+                int count = vg.getChildCount();
+                for (int i = 0; i < count; i++) {
+                    if (getSubtreeFlag(vg.getChildAt(i), flagBit, doneBit, keys, false) != 0) {
+                        hit = true;
+                        break;
+                    }
+                }
+            }
+        }
+        bits |= doneBit;
+        if (hit) bits |= flagBit;
+        subtreeFlagCache.put(v, bits);
+        return hit ? flagBit : 0;
+    }
+
     private boolean containsBottomNavTabs(View v) {
-        return containsExactOrShortText(v, "首页", 4)
-                && containsExactOrShortText(v, "打车", 4)
-                && containsExactOrShortText(v, "我的", 4);
+        return getSubtreeFlag(v, FLAG_BOTTOM_NAV, FLAG_BOTTOM_NAV_DONE, null, true) != 0;
     }
 
     private View findRowContainer(View view, View stopRoot, String[] mustContain, int minMatches) {
@@ -1723,7 +1821,7 @@ public class MainHook {
 
     private boolean containsText(View v, String needle) {
         if (v == null || needle == null) return false;
-        String txt = extractText(v);
+        String txt = extractTextCached(v);
         if (txt != null && txt.contains(needle)) return true;
         if (v instanceof ViewGroup) {
             ViewGroup vg = (ViewGroup) v;
@@ -1736,7 +1834,7 @@ public class MainHook {
 
     private boolean containsExactOrShortText(View v, String needle, int maxLen) {
         if (v == null || needle == null) return false;
-        String txt = extractText(v);
+        String txt = extractTextCached(v);
         if (txt != null) {
             String compact = stripSpaces(txt);
             if (compact.equals(needle) || (compact.length() <= maxLen && compact.contains(needle))) {
@@ -1754,7 +1852,13 @@ public class MainHook {
 
     private boolean containsAnyText(View v, String[] keys) {
         if (v == null || keys == null) return false;
-        String txt = extractText(v);
+        if (keys == HOME_KEEP_KEYS) {
+            return getSubtreeFlag(v, FLAG_HOME_KEEP, FLAG_HOME_KEEP_DONE, keys, false) != 0;
+        }
+        if (keys == MINE_KEEP_KEYS) {
+            return getSubtreeFlag(v, FLAG_MINE_KEEP, FLAG_MINE_KEEP_DONE, keys, false) != 0;
+        }
+        String txt = extractTextCached(v);
         if (txt != null && (isAnyContained(txt, keys) || isAnyContained(stripSpaces(txt), keys))) {
             return true;
         }

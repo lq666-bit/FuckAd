@@ -342,18 +342,18 @@ public class MainHook {
         }
 
         // Some Ctrip widgets are re-shown from data-observation callbacks, so enforce GONE.
+        // Fast zero-alloc interceptor skips View.GONE immediately without creating HookParam/Object[].
         try {
-            XposedHelpers.findAndHookMethod(View.class, "setVisibility", int.class, new XC_MethodHook() {
-                @Override
-                protected void afterHookedMethod(MethodHookParam param) {
-                    if (param.thisObject == null) {
-                        return;
-                    }
-                    View v = (View) param.thisObject;
-                    if (v.getVisibility() != View.GONE && shouldHide(v)) {
-                        v.setVisibility(View.GONE);
+            java.lang.reflect.Method setVis = View.class.getDeclaredMethod("setVisibility", int.class);
+            XposedBridge.hookFast(setVis, chain -> {
+                Object vis = chain.getArg(0);
+                if (vis instanceof Integer && (Integer) vis != View.GONE) {
+                    Object self = chain.getThisObject();
+                    if (self instanceof View && shouldHide((View) self)) {
+                        return chain.proceed(new Object[]{View.GONE});
                     }
                 }
+                return chain.proceed();
             });
         } catch (Throwable t) {
             XposedBridge.log(TAG + "View.setVisibility hook failed: " + t);
@@ -362,13 +362,14 @@ public class MainHook {
         // CTFlowView is created inside React Native. Hide it only when it is the
         // recommendation feed of the schedule page, leaving the trip card list intact.
         try {
-            XposedHelpers.findAndHookMethod(View.class, "onAttachedToWindow", new XC_MethodHook() {
-                @Override
-                protected void afterHookedMethod(MethodHookParam param) {
-                    if (param.thisObject instanceof View) {
-                        maybeHideScheduleFlow((View) param.thisObject);
-                    }
+            java.lang.reflect.Method onAttach = View.class.getDeclaredMethod("onAttachedToWindow");
+            XposedBridge.hookFast(onAttach, chain -> {
+                Object ret = chain.proceed();
+                Object self = chain.getThisObject();
+                if (self instanceof View && self.getClass().getName().contains("CTFlowView")) {
+                    maybeHideScheduleFlow((View) self);
                 }
+                return ret;
             });
         } catch (Throwable t) {
             XposedBridge.log(TAG + "View.onAttachedToWindow hook failed: " + t);

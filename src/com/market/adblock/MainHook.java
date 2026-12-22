@@ -516,35 +516,35 @@ public class MainHook {
             logErr("hookSearchTextViewSwitcher", t);
         }
 
-        // Clear initial XML default_search_hint immediately on inflate/attach
+        // Clear initial XML default_search_hint immediately on inflate/attach (zero-alloc fast hooks)
         try {
-            Class<?> searchSwitcher = XposedHelpers.findClass("com.xiaomi.market.widget.SearchTextViewSwitcher", cl);
-            XposedHelpers.findAndHookMethod(View.class, "onFinishInflate", new XC_MethodHook() {
-                @Override
-                protected void afterHookedMethod(MethodHookParam param) {
-                    if (param.thisObject != null && searchSwitcher.isInstance(param.thisObject)) {
-                        clearSwitcherTextViews((View) param.thisObject);
-                    } else if (param.thisObject instanceof View) {
-                        View v = (View) param.thisObject;
-                        String cls = v.getClass().getName();
-                        if ("com.xiaomi.market.widget.MainSearchContainer".equals(cls)) {
-                            cleanMainSearchContainer(v);
-                        }
+            final Class<?> searchSwitcher = XposedHelpers.findClass("com.xiaomi.market.widget.SearchTextViewSwitcher", cl);
+            final Class<?> searchContainer = XposedHelpers.findClassIfExists("com.xiaomi.market.widget.MainSearchContainer", cl);
+            Method onInflate = View.class.getDeclaredMethod("onFinishInflate");
+            XposedBridge.hookFast(onInflate, chain -> {
+                Object ret = chain.proceed();
+                Object self = chain.getThisObject();
+                if (self != null) {
+                    if (searchSwitcher.isInstance(self)) {
+                        clearSwitcherTextViews((View) self);
+                    } else if (searchContainer != null && searchContainer.isInstance(self)) {
+                        cleanMainSearchContainer((View) self);
                     }
                 }
+                return ret;
             });
-            XposedHelpers.findAndHookMethod(View.class, "onAttachedToWindow", new XC_MethodHook() {
-                @Override
-                protected void afterHookedMethod(MethodHookParam param) {
-                    if (param.thisObject instanceof View) {
-                        View v = (View) param.thisObject;
-                        if (searchSwitcher.isInstance(v)) {
-                            clearSwitcherTextViews(v);
-                        } else if ("com.xiaomi.market.widget.MainSearchContainer".equals(v.getClass().getName())) {
-                            cleanMainSearchContainer(v);
-                        }
+            Method onAttach = View.class.getDeclaredMethod("onAttachedToWindow");
+            XposedBridge.hookFast(onAttach, chain -> {
+                Object ret = chain.proceed();
+                Object self = chain.getThisObject();
+                if (self != null) {
+                    if (searchSwitcher.isInstance(self)) {
+                        clearSwitcherTextViews((View) self);
+                    } else if (searchContainer != null && searchContainer.isInstance(self)) {
+                        cleanMainSearchContainer((View) self);
                     }
                 }
+                return ret;
             });
         } catch (Throwable t) {
             logErr("hookSearchViewInflate", t);
@@ -1474,20 +1474,18 @@ public class MainHook {
     // -------------------------------------------------------------------------
     private void hookAlwaysGoneViews(ClassLoader cl) {
         try {
-            XposedHelpers.findAndHookMethod(View.class, "setVisibility", int.class, new XC_MethodHook() {
-                @Override
-                protected void beforeHookedMethod(MethodHookParam param) {
-                    Object self = param.thisObject;
-                    if (self == null) return;
-                    Integer vis = (Integer) param.args[0];
-                    if (vis == null || vis == View.GONE) return;
-
-                    if (ALWAYS_GONE_VIEW_CLASSES.contains(self.getClass().getName())) {
-                        param.args[0] = View.GONE;
+            Method setVis = View.class.getDeclaredMethod("setVisibility", int.class);
+            XposedBridge.hookFast(setVis, chain -> {
+                Object vis = chain.getArg(0);
+                if (vis instanceof Integer && (Integer) vis != View.GONE) {
+                    Object self = chain.getThisObject();
+                    if (self != null && ALWAYS_GONE_VIEW_CLASSES.contains(self.getClass().getName())) {
+                        return chain.proceed(new Object[]{View.GONE});
                     }
                 }
+                return chain.proceed();
             });
-            log("Hooked View.setVisibility guard");
+            log("Hooked View.setVisibility fast guard");
         } catch (Throwable t) {
             logErr("hookAlwaysGoneViews", t);
         }
