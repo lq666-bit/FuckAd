@@ -88,6 +88,14 @@ public class MainActivity extends Activity {
                     "仅去除开屏广告",
                     "高",
                     0xFF0284C7
+            ),
+            new TargetApp(
+                    "中国电信",
+                    Prefs.PKG_TELECOM,
+                    Prefs.KEY_TELECOM,
+                    "去除开屏广告与首页弹窗广告",
+                    "电",
+                    0xFF1D4ED8
             )
     };
 
@@ -535,7 +543,7 @@ public class MainActivity extends Activity {
         TextView tipBody = new TextView(this);
         tipBody.setText("• 开关打开时，对对应应用实施去广告与界面精简；关闭时则跳过 Hook。\n"
                 + "• 修改开关后，点击对应应用卡片即可跳转系统「应用详情」，点击「强行停止」后重新打开生效。\n"
-                + "• 合并后可在 LSPosed 中停用或卸载原来的 3 个独立模块，仅保留 FuckAd 即可。");
+                + "• 合并后可在 LSPosed 中仅保留 FuckAd 并勾选对应目标应用。");
         tipBody.setTextSize(12f);
         tipBody.setTextColor(textSecondary);
         tipBody.setLineSpacing(dp(4), 1f);

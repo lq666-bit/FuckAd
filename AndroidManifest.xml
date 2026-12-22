@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.fuckad.module"
-    android:versionCode="21"
-    android:versionName="1.3.6">
+    android:versionCode="22"
+    android:versionName="1.4.0">
 
     <uses-sdk
         android:minSdkVersion="26"
@@ -13,6 +13,7 @@
         <package android:name="com.xiaomi.market" />
         <package android:name="com.jovetech.CloudSee.temp" />
         <package android:name="com.autonavi.minimap" />
+        <package android:name="com.ct.client" />
     </queries>
 
     <application
