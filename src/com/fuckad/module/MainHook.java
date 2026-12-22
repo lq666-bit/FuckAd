@@ -14,16 +14,9 @@ public class MainHook extends XposedModule {
     public void onModuleLoaded(ModuleLoadedParam param) {
         currentProcessName = param.getProcessName() == null ? "" : param.getProcessName();
         XposedBridge.init(this, currentProcessName);
-
-        // CloudSee is heavily packed: install its system/Activity/Handler hooks as early
-        // as possible so the splash activity and its timers are covered on cold start.
-        if (Prefs.PKG_CLOUDSEE.equals(currentProcessName)
-                && Prefs.isEnabledInHook(Prefs.PKG_CLOUDSEE)) {
-            try {
-                com.cloudsee.adblock.MainHook.installEarly();
-            } catch (Throwable t) {
-                XposedBridge.log(TAG + "CloudSee early install failed: " + t);
-            }
+        if (Prefs.PKG_CLOUDSEE.equals(currentProcessName)) {
+            XposedBridge.log(TAG + "CloudSee onModuleLoaded proc=" + currentProcessName
+                    + " api=" + getApiVersion());
         }
     }
 
@@ -33,14 +26,17 @@ public class MainHook extends XposedModule {
             return;
         }
         if (!Prefs.isEnabledInHook(Prefs.PKG_CLOUDSEE)) {
+            XposedBridge.log(TAG + "Skipped " + Prefs.PKG_CLOUDSEE + " in onPackageLoaded (switch OFF)");
             return;
         }
         try {
-            // Older callback than onPackageReady; gives CloudSee's splash activity hooks
-            // the best chance to be in place before the cold-start activity is created.
+            ClassLoader cl = param.getDefaultClassLoader();
+            XposedBridge.log(TAG + "CloudSee onPackageLoaded cl="
+                    + (cl == null ? "null" : cl.getClass().getName()));
             com.cloudsee.adblock.MainHook.installEarly();
+            com.cloudsee.adblock.MainHook.tryAttachUnpackedLoader(cl);
         } catch (Throwable t) {
-            XposedBridge.log(TAG + "CloudSee early package-loaded install failed: " + t);
+            XposedBridge.log(TAG + "CloudSee onPackageLoaded install failed: " + t);
         }
     }
 

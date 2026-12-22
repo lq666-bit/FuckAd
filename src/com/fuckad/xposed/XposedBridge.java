@@ -5,6 +5,8 @@ import android.util.Log;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Executable;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -17,6 +19,8 @@ import io.github.libxposed.api.XposedModule;
  */
 public final class XposedBridge {
     private static final Object[] EMPTY_ARGS = new Object[0];
+    private static final List<XposedInterface.HookHandle> HOOK_HANDLES =
+            Collections.synchronizedList(new ArrayList<>());
     private static volatile XposedModule module;
     private static volatile String processName = "";
 
@@ -66,6 +70,7 @@ public final class XposedBridge {
         XposedInterface.HookHandle handle = m.hook(hookMethod)
                 .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
                 .intercept(hooker);
+        if (handle != null) HOOK_HANDLES.add(handle);
         return new XC_MethodHook.Unhook(handle);
     }
 
@@ -106,6 +111,7 @@ public final class XposedBridge {
                     }
                     return param.result;
                 });
+        if (handle != null) HOOK_HANDLES.add(handle);
         return new XC_MethodHook.Unhook(handle);
     }
 

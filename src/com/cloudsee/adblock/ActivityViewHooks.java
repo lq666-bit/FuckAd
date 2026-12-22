@@ -122,17 +122,18 @@ final class ActivityViewHooks {
         if (installed) {
             return;
         }
+        int ok = 0;
+        if (hookActivities()) ok++;
+        if (hookActivityStarts()) ok++;
+        if (hookShakeSensors()) ok++;
+        if (hookSplashTimers()) ok++;
+        if (hookDialogs()) ok++;
+        if (hookAdViews()) ok++;
         installed = true;
-
-        hookActivities();
-        hookActivityStarts();
-        hookShakeSensors();
-        hookSplashTimers();
-        hookDialogs();
-        hookAdViews();
+        XposedBridge.log(MainHook.TAG + "ActivityViewHooks installed groups=" + ok + "/6");
     }
 
-    private static void hookActivities() {
+    private static boolean hookActivities() {
         try {
             XposedHelpers.findAndHookMethod(Activity.class, "onCreate", Bundle.class, new XC_MethodHook() {
                 @Override
@@ -199,12 +200,14 @@ final class ActivityViewHooks {
                     }
                 }
             });
+            return true;
         } catch (Throwable t) {
             XposedBridge.log(MainHook.TAG + "Hook Activity failed: " + t);
+            return false;
         }
     }
 
-    private static void hookActivityStarts() {
+    private static boolean hookActivityStarts() {
         XC_MethodHook intentBlocker = new XC_MethodHook() {
             @Override
             protected void beforeHookedMethod(MethodHookParam param) {
@@ -232,8 +235,9 @@ final class ActivityViewHooks {
             }
         };
 
+        boolean ok = false;
         try {
-            XposedBridge.hookAllMethods(Instrumentation.class, "execStartActivity", intentBlocker);
+            ok = !XposedBridge.hookAllMethods(Instrumentation.class, "execStartActivity", intentBlocker).isEmpty();
         } catch (Throwable t) {
             XposedBridge.log(MainHook.TAG + "Hook Instrumentation.execStartActivity failed: " + t);
         }
@@ -245,11 +249,12 @@ final class ActivityViewHooks {
             XposedBridge.hookAllMethods(ContextWrapper.class, "startActivity", intentBlocker);
         } catch (Throwable ignored) {
         }
+        return ok;
     }
 
-    private static void hookShakeSensors() {
+    private static boolean hookShakeSensors() {
         try {
-            XposedBridge.hookAllMethods(SensorManager.class, "registerListener", new XC_MethodHook() {
+            return !XposedBridge.hookAllMethods(SensorManager.class, "registerListener", new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
                     String adCaller = findAdStackFrame();
@@ -258,13 +263,14 @@ final class ActivityViewHooks {
                         param.setResult(false);
                     }
                 }
-            });
+            }).isEmpty();
         } catch (Throwable t) {
             XposedBridge.log(MainHook.TAG + "Hook SensorManager.registerListener failed: " + t);
+            return false;
         }
     }
 
-    private static void hookSplashTimers() {
+    private static boolean hookSplashTimers() {
         try {
             java.lang.reflect.Method sendAtTime = Handler.class.getDeclaredMethod(
                     "sendMessageAtTime", Message.class, long.class);
@@ -280,7 +286,8 @@ final class ActivityViewHooks {
                 }
                 long uptimeMillis = (Long) arg1;
                 long delay = uptimeMillis - now;
-                if (delay < 1200L || delay > 15000L) {
+                long minDelay = isSplashActive ? 600L : 1200L;
+                if (delay < minDelay || delay > 15000L) {
                     return chain.proceed();
                 }
                 String caller = findSplashOrAdStackFrame();
@@ -291,12 +298,14 @@ final class ActivityViewHooks {
                 }
                 return chain.proceed();
             });
+            return true;
         } catch (Throwable t) {
             XposedBridge.log(MainHook.TAG + "Hook Handler.sendMessageAtTime failed: " + t);
+            return false;
         }
     }
 
-    private static void hookDialogs() {
+    private static boolean hookDialogs() {
         try {
             XposedHelpers.findAndHookMethod(Dialog.class, "show", new XC_MethodHook() {
                 @Override
@@ -312,12 +321,16 @@ final class ActivityViewHooks {
                     }
                 }
             });
+            return true;
         } catch (Throwable t) {
             XposedBridge.log(MainHook.TAG + "Hook Dialog.show failed: " + t);
+            return false;
         }
     }
 
-    private static void hookAdViews() {
+    private static boolean hookAdViews() {
+        boolean addOk = false;
+        boolean visOk = false;
         try {
             java.lang.reflect.Method addView = ViewGroup.class.getDeclaredMethod(
                     "addView", View.class, int.class, ViewGroup.LayoutParams.class);
@@ -346,6 +359,7 @@ final class ActivityViewHooks {
                 }
                 return chain.proceed();
             });
+            addOk = true;
         } catch (Throwable t) {
             XposedBridge.log(MainHook.TAG + "Hook ViewGroup.addView failed: " + t);
         }
@@ -370,9 +384,11 @@ final class ActivityViewHooks {
                 }
                 return chain.proceed();
             });
+            visOk = true;
         } catch (Throwable t) {
             XposedBridge.log(MainHook.TAG + "Hook View.setVisibility failed: " + t);
         }
+        return addOk && visOk;
     }
 
     private static void scheduleAutoSkip(View root) {

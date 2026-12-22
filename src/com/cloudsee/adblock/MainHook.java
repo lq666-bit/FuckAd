@@ -3,6 +3,7 @@ package com.cloudsee.adblock;
 import android.app.Activity;
 import android.app.Application;
 import android.app.Instrumentation;
+import android.content.Intent;
 import android.os.Bundle;
 
 import java.util.Collections;
@@ -43,16 +44,40 @@ public class MainHook {
         if (earlyInstalled) {
             return;
         }
-        earlyInstalled = true;
         ActivityViewHooks.install();
-        installUnpackListeners();
+        String unpackStatus = installUnpackListeners();
+        earlyInstalled = true;
+        XposedBridge.log(TAG + "installEarly done: unpack=[" + unpackStatus + "]");
     }
 
-    private static void installUnpackListeners() {
+    private static String installUnpackListeners() {
+        StringBuilder sb = new StringBuilder();
+        try {
+            java.lang.reflect.Method newAct = Instrumentation.class.getDeclaredMethod(
+                    "newActivity", ClassLoader.class, String.class, Intent.class);
+            XC_MethodHook.Unhook u = XposedBridge.hookFast(newAct, chain -> {
+                if (!unpackedAttached) {
+                    Object arg0 = chain.getArg(0);
+                    if (arg0 instanceof ClassLoader) {
+                        tryAttachUnpackedLoader((ClassLoader) arg0);
+                    }
+                }
+                Object ret = chain.proceed();
+                if (!unpackedAttached && ret != null) {
+                    tryAttachUnpackedLoader(ret.getClass().getClassLoader());
+                }
+                return ret;
+            });
+            sb.append("newAct=").append(u != null);
+        } catch (Throwable t) {
+            sb.append("newAct=ERR:").append(t.getClass().getSimpleName());
+            XposedBridge.log(TAG + "Hook Instrumentation.newActivity failed: " + t);
+        }
+
         try {
             java.lang.reflect.Method callApp = Instrumentation.class.getDeclaredMethod(
                     "callApplicationOnCreate", Application.class);
-            XposedBridge.hookFast(callApp, chain -> {
+            XC_MethodHook.Unhook u = XposedBridge.hookFast(callApp, chain -> {
                 if (!unpackedAttached) {
                     Object arg0 = chain.getArg(0);
                     if (arg0 instanceof Application) {
@@ -68,13 +93,15 @@ public class MainHook {
                 }
                 return ret;
             });
+            sb.append(",callApp=").append(u != null);
         } catch (Throwable t) {
+            sb.append(",callApp=ERR:").append(t.getClass().getSimpleName());
             XposedBridge.log(TAG + "Hook Instrumentation.callApplicationOnCreate failed: " + t);
         }
 
         try {
             java.lang.reflect.Method appOnCreate = Application.class.getDeclaredMethod("onCreate");
-            XposedBridge.hookFast(appOnCreate, chain -> {
+            XC_MethodHook.Unhook u = XposedBridge.hookFast(appOnCreate, chain -> {
                 if (!unpackedAttached) {
                     Object self = chain.getThisObject();
                     if (self != null) {
@@ -83,12 +110,15 @@ public class MainHook {
                 }
                 return chain.proceed();
             });
-        } catch (Throwable ignored) {
+            sb.append(",appOnCreate=").append(u != null);
+        } catch (Throwable t) {
+            sb.append(",appOnCreate=ERR:").append(t.getClass().getSimpleName());
+            XposedBridge.log(TAG + "Hook Application.onCreate failed: " + t);
         }
 
         try {
             java.lang.reflect.Method actOnCreate = Activity.class.getDeclaredMethod("onCreate", Bundle.class);
-            XposedBridge.hookFast(actOnCreate, chain -> {
+            XC_MethodHook.Unhook u = XposedBridge.hookFast(actOnCreate, chain -> {
                 if (!unpackedAttached) {
                     Object self = chain.getThisObject();
                     if (self != null) {
@@ -97,15 +127,19 @@ public class MainHook {
                 }
                 return chain.proceed();
             });
-        } catch (Throwable ignored) {
+            sb.append(",actOnCreate=").append(u != null);
+        } catch (Throwable t) {
+            sb.append(",actOnCreate=ERR:").append(t.getClass().getSimpleName());
+            XposedBridge.log(TAG + "Hook Activity.onCreate(unpack) failed: " + t);
         }
+        return sb.toString();
     }
 
     /**
      * Checks whether {@code cl} has CloudSee's unpacked DEX classes loaded.
      * Never marks an un-unpacked ClassLoader as hooked so later hooks are not skipped.
      */
-    static void tryAttachUnpackedLoader(ClassLoader cl) {
+    public static void tryAttachUnpackedLoader(ClassLoader cl) {
         if (cl == null || HOOKED_LOADERS.contains(cl)) {
             return;
         }
@@ -121,8 +155,9 @@ public class MainHook {
         unpackedAttached = true;
 
         XposedBridge.log(TAG + "Attached unpacked ClassLoader: " + cl.getClass().getName());
-        AdSdkHooks.install(cl);
+        int sdkCount = AdSdkHooks.install(cl);
         FlutterAdHooks.install(cl);
+        XposedBridge.log(TAG + "AdSdkHooks matched classes: " + sdkCount);
     }
 
     private static boolean isUnpackedClassLoader(ClassLoader cl) {

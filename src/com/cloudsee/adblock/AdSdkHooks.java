@@ -204,12 +204,16 @@ final class AdSdkHooks {
     private AdSdkHooks() {
     }
 
-    static void install(ClassLoader cl) {
+    static int install(ClassLoader cl) {
+        int matched = 0;
         for (HookSpec spec : SDK_HOOKS) {
-            applySpec(cl, spec);
+            if (applySpec(cl, spec)) {
+                matched++;
+            }
         }
         hookDynamicFactories(cl);
         hookAdBidRiskChecker(cl);
+        return matched;
     }
 
     private static void hookAdBidRiskChecker(ClassLoader cl) {
@@ -234,12 +238,13 @@ final class AdSdkHooks {
         }
     }
 
-    private static void applySpec(ClassLoader cl, HookSpec spec) {
+    private static boolean applySpec(ClassLoader cl, HookSpec spec) {
         Class<?> clazz = XposedHelpers.findClassIfExists(spec.className, cl);
         if (clazz == null) {
-            return;
+            return false;
         }
         hookConcreteClass(clazz, spec.loadMethods, spec.showMethods, spec.collapseView);
+        return true;
     }
 
     private static void hookDynamicFactories(ClassLoader cl) {
