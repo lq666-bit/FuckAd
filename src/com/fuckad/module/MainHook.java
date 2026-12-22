@@ -14,8 +14,7 @@ public class MainHook extends XposedModule {
     public void onModuleLoaded(ModuleLoadedParam param) {
         currentProcessName = param.getProcessName() == null ? "" : param.getProcessName();
         XposedBridge.init(this, currentProcessName);
-        if (Prefs.PKG_CLOUDSEE.equals(currentProcessName)
-                || Prefs.PKG_TELECOM.equals(currentProcessName)) {
+        if (Prefs.PKG_CLOUDSEE.equals(currentProcessName)) {
             XposedBridge.log(TAG + "onModuleLoaded proc=" + currentProcessName
                     + " api=" + getApiVersion());
         }
@@ -23,35 +22,20 @@ public class MainHook extends XposedModule {
 
     @Override
     public void onPackageLoaded(PackageLoadedParam param) {
-        if (param == null || param.getPackageName() == null) {
+        if (param == null || !Prefs.PKG_CLOUDSEE.equals(param.getPackageName())) {
             return;
         }
-        String pkg = param.getPackageName();
-        if (Prefs.PKG_CLOUDSEE.equals(pkg)) {
-            if (!currentProcessName.isEmpty() && !Prefs.PKG_CLOUDSEE.equals(currentProcessName)) {
-                return;
-            }
-            try {
-                ClassLoader cl = param.getDefaultClassLoader();
-                XposedBridge.log(TAG + "CloudSee onPackageLoaded cl="
-                        + (cl == null ? "null" : cl.getClass().getName()));
-                com.cloudsee.adblock.MainHook.installEarly();
-                com.cloudsee.adblock.MainHook.tryAttachUnpackedLoader(cl);
-            } catch (Throwable t) {
-                XposedBridge.log(TAG + "CloudSee onPackageLoaded install failed: " + t);
-            }
-        } else if (Prefs.PKG_TELECOM.equals(pkg)) {
-            if (!currentProcessName.isEmpty() && !Prefs.PKG_TELECOM.equals(currentProcessName)) {
-                return;
-            }
-            try {
-                ClassLoader cl = param.getDefaultClassLoader();
-                XposedBridge.log(TAG + "Telecom onPackageLoaded cl="
-                        + (cl == null ? "null" : cl.getClass().getName()));
-                com.telecom.adblock.MainHook.installEarly();
-            } catch (Throwable t) {
-                XposedBridge.log(TAG + "Telecom onPackageLoaded install failed: " + t);
-            }
+        if (!currentProcessName.isEmpty() && !Prefs.PKG_CLOUDSEE.equals(currentProcessName)) {
+            return;
+        }
+        try {
+            ClassLoader cl = param.getDefaultClassLoader();
+            XposedBridge.log(TAG + "CloudSee onPackageLoaded cl="
+                    + (cl == null ? "null" : cl.getClass().getName()));
+            com.cloudsee.adblock.MainHook.installEarly();
+            com.cloudsee.adblock.MainHook.tryAttachUnpackedLoader(cl);
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + "CloudSee onPackageLoaded install failed: " + t);
         }
     }
 
@@ -85,12 +69,6 @@ public class MainHook extends XposedModule {
         } else if (Prefs.PKG_AMAP.equals(pkg)) {
             XposedBridge.log(TAG + "Enabling AmapAdBlock for " + pkg);
             new com.amap.adblock.MainHook().handleLoadPackage(lpparam);
-        } else if (Prefs.PKG_TELECOM.equals(pkg)) {
-            if (!currentProcessName.isEmpty() && !Prefs.PKG_TELECOM.equals(currentProcessName)) {
-                return;
-            }
-            XposedBridge.log(TAG + "Enabling TelecomAdBlock for " + pkg);
-            new com.telecom.adblock.MainHook().handleLoadPackage(lpparam);
         }
     }
 }

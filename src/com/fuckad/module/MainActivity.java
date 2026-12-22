@@ -77,13 +77,6 @@ public class MainActivity extends Activity {
                     "仅去除开屏广告",
                     "高",
                     0xFF0284C7
-            ),
-            new TargetApp(
-                    "中国电信",
-                    Prefs.PKG_TELECOM,
-                    "去除开屏广告与首页弹窗广告",
-                    "电",
-                    0xFF1D4ED8
             )
     };
 
