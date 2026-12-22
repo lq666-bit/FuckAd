@@ -6,6 +6,7 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.Executable;
 import java.lang.reflect.Method;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 
 import io.github.libxposed.api.XposedInterface;
@@ -15,6 +16,7 @@ import io.github.libxposed.api.XposedModule;
  * Native libxposed API 102 bridge for FuckAd.
  */
 public final class XposedBridge {
+    private static final Object[] EMPTY_ARGS = new Object[0];
     private static volatile XposedModule module;
     private static volatile String processName = "";
 
@@ -64,7 +66,8 @@ public final class XposedBridge {
         XposedInterface.HookHandle handle = m.hook(hookMethod)
                 .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
                 .intercept(chain -> {
-                    Object[] args = chain.getArgs().toArray(new Object[0]);
+                    List<Object> argList = chain.getArgs();
+                    Object[] args = argList.isEmpty() ? EMPTY_ARGS : argList.toArray();
                     XC_MethodHook.MethodHookParam param = new XC_MethodHook.MethodHookParam(
                             chain.getExecutable(), chain.getThisObject(), args);
                     callback.beforeHookedMethod(param);

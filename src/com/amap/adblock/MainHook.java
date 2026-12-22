@@ -17,6 +17,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 
 import com.fuckad.xposed.XC_MethodHook;
@@ -153,7 +154,9 @@ public class MainHook {
             Collections.synchronizedMap(new WeakHashMap<>());
     private static final Set<View> WATCHED_AJX =
             Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
-    private static final Map<View, ViewTreeObserver> ATTACHED_VTOS =
+    private static final Map<View, Long> LAST_WINDOW_STRIP_SCAN_AT =
+            Collections.synchronizedMap(new WeakHashMap<>());
+    private static final Map<View, VtoHolder> ATTACHED_VTOS =
             Collections.synchronizedMap(new WeakHashMap<>());
     private static final Map<View, Runnable> PENDING_PRUNE =
             Collections.synchronizedMap(new WeakHashMap<>());
@@ -168,6 +171,32 @@ public class MainHook {
     private static final Map<View, Boolean> HIDDEN_VIEWS =
             Collections.synchronizedMap(new WeakHashMap<>());
     private static final Map<View, Boolean> LOCKED_HIDDEN = new WeakHashMap<>();
+
+    // Cached reflection lookups (avoid scanning methods/fields on every frame)
+    private static final Object MISSING_REFLECT = new Object();
+    private static final ConcurrentHashMap<Class<?>, Object> LABEL_GET_TEXT_CACHE = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<Class<?>, Object> LABEL_MTEXT_CACHE = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<Class<?>, Object> LABEL_MLAYOUT_CACHE = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<Class<?>, Object> RV_OFFSET_CACHE = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<Class<?>, Object> RV_STOP_CACHE = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<Class<?>, Object> RV_SCROLL_CACHE = new ConcurrentHashMap<>();
+
+    private static final class VtoHolder {
+        final ViewTreeObserver vto;
+        final ViewTreeObserver.OnGlobalLayoutListener layoutListener;
+        final ViewTreeObserver.OnScrollChangedListener scrollListener;
+        final ViewTreeObserver.OnPreDrawListener preDrawListener;
+
+        VtoHolder(ViewTreeObserver vto,
+                  ViewTreeObserver.OnGlobalLayoutListener layoutListener,
+                  ViewTreeObserver.OnScrollChangedListener scrollListener,
+                  ViewTreeObserver.OnPreDrawListener preDrawListener) {
+            this.vto = vto;
+            this.layoutListener = layoutListener;
+            this.scrollListener = scrollListener;
+            this.preDrawListener = preDrawListener;
+        }
+    }
     private static final String CACHE_PREFS_NAME = "fuckad_amap_cache";
     private static final String CACHE_KEY_MINE_SHIFT_Y = "mine_shift_y";
     private static volatile boolean hasLockedHidden = false;
@@ -208,7 +237,6 @@ public class MainHook {
         hookSplash(cl);
         hookBottomTabs(cl);
         hookSearchBar(cl);
-        hookVisibilityLock();
         hookLabelDirtyTrigger(cl);
         hookAjxPages(cl);
     }
@@ -238,7 +266,10 @@ public class MainHook {
                     View cur = (View) self;
                     for (int depth = 0; depth < 24 && cur != null; depth++) {
                         if (WATCHED_AJX.contains(cur) && !cur.getClass().getName().contains("NewQuickServiceView")) {
-                            DIRTY_ROOTS.put(cur, Boolean.TRUE);
+                            String url = AJX_URLS.get(cur);
+                            if (url == null || !isExcludedUrl(url.toLowerCase())) {
+                                DIRTY_ROOTS.put(cur, Boolean.TRUE);
+                            }
                             break;
                         }
                         if (!(cur.getParent() instanceof View)) break;
@@ -536,6 +567,34 @@ public class MainHook {
         }
     }
 
+    private boolean isExcludedUrl(String urlLower) {
+        return urlLower.contains("taxi")
+                || urlLower.contains("route")
+                || urlLower.contains("search")
+                || urlLower.contains("navi")
+                || urlLower.contains("drive")
+                || urlLower.contains("bus")
+                || urlLower.contains("poi")
+                || urlLower.contains("detail")
+                || urlLower.contains("order")
+                || urlLower.contains("comment")
+                || urlLower.contains("pay");
+    }
+
+    private void detachVtoListeners(View root) {
+        VtoHolder holder = ATTACHED_VTOS.remove(root);
+        if (holder == null) return;
+        try {
+            ViewTreeObserver vto = holder.vto;
+            if (vto != null && vto.isAlive()) {
+                vto.removeOnGlobalLayoutListener(holder.layoutListener);
+                vto.removeOnScrollChangedListener(holder.scrollListener);
+                vto.removeOnPreDrawListener(holder.preDrawListener);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     // -------------------------------------------------------------------------
     // 4. AJX3 Home (QuickService) & Mine Page Pruning
     // -------------------------------------------------------------------------
@@ -554,6 +613,14 @@ public class MainHook {
                                 View v = (View) param.thisObject;
                                 String url = (String) param.args[0];
                                 AJX_URLS.put(v, url);
+                                String urlLower = url.toLowerCase();
+                                if (isExcludedUrl(urlLower)) {
+                                    // Never attach listeners on excluded pages (taxi, navi, route, search, etc.)
+                                    WATCHED_AJX.remove(v);
+                                    DIRTY_ROOTS.remove(v);
+                                    detachVtoListeners(v);
+                                    return;
+                                }
                                 logOnce("ajx:" + url, "AJX load url=" + url);
                                 attachAjxWatcher(v);
                                 schedulePruneWave(v);
@@ -623,7 +690,9 @@ public class MainHook {
                         public void onViewDetachedFromWindow(View v) {
                             Runnable r = PENDING_PRUNE.remove(v);
                             if (r != null) MAIN.removeCallbacks(r);
-                            ATTACHED_VTOS.remove(v);
+                            DIRTY_ROOTS.remove(v);
+                            PRE_DRAW_CANCELS.remove(v);
+                            detachVtoListeners(v);
                         }
                     });
                 } catch (Throwable t) {
@@ -642,46 +711,61 @@ public class MainHook {
         try {
             ViewTreeObserver vto = root.getViewTreeObserver();
             if (vto == null || !vto.isAlive()) return;
-            ViewTreeObserver prev = ATTACHED_VTOS.get(root);
-            if (prev == vto) return;
-            ATTACHED_VTOS.put(root, vto);
+            VtoHolder prev = ATTACHED_VTOS.get(root);
+            if (prev != null && prev.vto == vto) return;
+            if (prev != null) detachVtoListeners(root);
 
-            vto.addOnGlobalLayoutListener(new ViewTreeObserver.OnGlobalLayoutListener() {
-                @Override
-                public void onGlobalLayout() {
-                    DIRTY_ROOTS.put(root, Boolean.TRUE);
-                    schedulePruneThrottled(root, 60L);
+            final ViewTreeObserver.OnGlobalLayoutListener layoutListener = () -> {
+                if (!root.isAttachedToWindow()) {
+                    detachVtoListeners(root);
+                    return;
                 }
-            });
-            // Catch RecyclerView / AjxList / Scroller / SpringScrollView lazy binding during scroll
-            vto.addOnScrollChangedListener(new ViewTreeObserver.OnScrollChangedListener() {
-                @Override
-                public void onScrollChanged() {
-                    DIRTY_ROOTS.put(root, Boolean.TRUE);
-                    schedulePruneThrottled(root, 40L);
+                if (!root.isShown()) return;
+                schedulePruneThrottled(root, 140L);
+            };
+            // Throttle scroll pruning instead of marking dirty on every single frame
+            final ViewTreeObserver.OnScrollChangedListener scrollListener = () -> {
+                if (!root.isAttachedToWindow()) {
+                    detachVtoListeners(root);
+                    return;
                 }
-            });
-            // Run synchronously right before GPU draw when dirty, so un-pruned frames never flash!
-            vto.addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
-                @Override
-                public boolean onPreDraw() {
-                    if (!Boolean.TRUE.equals(DIRTY_ROOTS.remove(root))) {
-                        PRE_DRAW_CANCELS.remove(root);
-                        return true;
-                    }
-                    runPruneSafe(root);
-                    if (lastPruneChanged) {
-                        Integer prevCancels = PRE_DRAW_CANCELS.get(root);
-                        int c = prevCancels == null ? 0 : prevCancels;
-                        if (c < 2) {
-                            PRE_DRAW_CANCELS.put(root, c + 1);
-                            return false;
-                        }
-                    }
+                if (!root.isShown()) return;
+                schedulePruneThrottled(root, 200L);
+            };
+            // Run synchronously before GPU draw ONLY when Label.setText flagged a trigger word
+            final ViewTreeObserver.OnPreDrawListener preDrawListener = () -> {
+                if (!root.isAttachedToWindow()) {
+                    detachVtoListeners(root);
+                    return true;
+                }
+                if (!Boolean.TRUE.equals(DIRTY_ROOTS.remove(root))) {
                     PRE_DRAW_CANCELS.remove(root);
                     return true;
                 }
-            });
+                if (!root.isShown()) return true;
+                long now = android.os.SystemClock.uptimeMillis();
+                Long last = LAST_PRUNE_AT.get(root);
+                if (last != null && (now - last) < 100L) {
+                    schedulePruneThrottled(root, 120L);
+                    return true;
+                }
+                runPruneSafe(root);
+                if (lastPruneChanged) {
+                    Integer prevCancels = PRE_DRAW_CANCELS.get(root);
+                    int c = prevCancels == null ? 0 : prevCancels;
+                    if (c < 1) {
+                        PRE_DRAW_CANCELS.put(root, c + 1);
+                        return false;
+                    }
+                }
+                PRE_DRAW_CANCELS.remove(root);
+                return true;
+            };
+
+            ATTACHED_VTOS.put(root, new VtoHolder(vto, layoutListener, scrollListener, preDrawListener));
+            vto.addOnGlobalLayoutListener(layoutListener);
+            vto.addOnScrollChangedListener(scrollListener);
+            vto.addOnPreDrawListener(preDrawListener);
         } catch (Throwable t) {
             logErr("attachVtoListeners", t);
         }
@@ -735,7 +819,7 @@ public class MainHook {
 
     private void runPruneSafe(View root) {
         lastPruneChanged = false;
-        if (root == null || !root.isAttachedToWindow()) return;
+        if (root == null || !root.isAttachedToWindow() || !root.isShown()) return;
         LAST_PRUNE_AT.put(root, android.os.SystemClock.uptimeMillis());
         try {
             pruneRoot(root);
@@ -756,18 +840,7 @@ public class MainHook {
         String urlLower = url != null ? url.toLowerCase() : "";
 
         // Explicitly skip unrelated tabs/pages (e.g. TaxiMainHome.page.js contains "设置家"/"常去地点")
-        boolean isExcludedPage = urlLower.contains("taxi")
-                || urlLower.contains("route")
-                || urlLower.contains("search")
-                || urlLower.contains("navi")
-                || urlLower.contains("drive")
-                || urlLower.contains("bus")
-                || urlLower.contains("poi")
-                || urlLower.contains("detail")
-                || urlLower.contains("order")
-                || urlLower.contains("comment")
-                || urlLower.contains("pay");
-        if (isExcludedPage) {
+        if (isExcludedUrl(urlLower)) {
             return;
         }
 
@@ -985,7 +1058,12 @@ public class MainHook {
         hideFeedTabStrip(root);
         View windowRoot = root.getRootView();
         if (windowRoot != null && windowRoot != root) {
-            hideFeedTabStrip(windowRoot);
+            long now = android.os.SystemClock.uptimeMillis();
+            Long lastWinScan = LAST_WINDOW_STRIP_SCAN_AT.get(root);
+            if (lastWinScan == null || (now - lastWinScan) >= 1500L) {
+                LAST_WINDOW_STRIP_SCAN_AT.put(root, now);
+                hideFeedTabStrip(windowRoot);
+            }
         }
 
         // 5. Determine bottom cut line and hide ALL sibling cards below it (walk ALL parent levels to root)
@@ -1261,12 +1339,17 @@ public class MainHook {
         }
         if (isRv) {
             try {
-                Object offsetObj = XposedHelpers.callMethod(v, "computeVerticalScrollOffset");
-                if (offsetObj instanceof Integer && (Integer) offsetObj > 0) {
-                    XposedHelpers.callMethod(v, "stopScroll");
-                    XposedHelpers.callMethod(v, "scrollToPosition", 0);
-                    lastPruneChanged = true;
-                    logOnce("clamp_rv:" + tag + ":" + cls, tag + " clamped RecyclerView to top (" + cls + ")");
+                Method mOffset = getCachedMethod(RV_OFFSET_CACHE, v.getClass(), "computeVerticalScrollOffset");
+                if (mOffset != null) {
+                    Object offsetObj = mOffset.invoke(v);
+                    if (offsetObj instanceof Integer && (Integer) offsetObj > 0) {
+                        Method mStop = getCachedMethod(RV_STOP_CACHE, v.getClass(), "stopScroll");
+                        if (mStop != null) mStop.invoke(v);
+                        Method mScroll = getCachedMethod(RV_SCROLL_CACHE, v.getClass(), "scrollToPosition", int.class);
+                        if (mScroll != null) mScroll.invoke(v, 0);
+                        lastPruneChanged = true;
+                        logOnce("clamp_rv:" + tag + ":" + cls, tag + " clamped RecyclerView to top (" + cls + ")");
+                    }
                 }
             } catch (Throwable ignored) {
             }
@@ -1553,36 +1636,80 @@ public class MainHook {
         }
     }
 
+    private static Method getCachedMethod(ConcurrentHashMap<Class<?>, Object> cache,
+                                          Class<?> cls, String name, Class<?>... params) {
+        Object cached = cache.get(cls);
+        if (cached == MISSING_REFLECT) return null;
+        if (cached instanceof Method) return (Method) cached;
+        for (Class<?> c = cls; c != null && c != Object.class; c = c.getSuperclass()) {
+            try {
+                Method m = c.getDeclaredMethod(name, params);
+                m.setAccessible(true);
+                cache.put(cls, m);
+                return m;
+            } catch (NoSuchMethodException ignored) {
+            }
+        }
+        cache.put(cls, MISSING_REFLECT);
+        return null;
+    }
+
+    private static Field getCachedField(ConcurrentHashMap<Class<?>, Object> cache,
+                                        Class<?> cls, String name) {
+        Object cached = cache.get(cls);
+        if (cached == MISSING_REFLECT) return null;
+        if (cached instanceof Field) return (Field) cached;
+        for (Class<?> c = cls; c != null && c != Object.class; c = c.getSuperclass()) {
+            try {
+                Field f = c.getDeclaredField(name);
+                f.setAccessible(true);
+                cache.put(cls, f);
+                return f;
+            } catch (NoSuchFieldException ignored) {
+            }
+        }
+        cache.put(cls, MISSING_REFLECT);
+        return null;
+    }
+
     private String extractText(View v) {
         if (v instanceof TextView) {
             CharSequence cs = ((TextView) v).getText();
             if (cs != null && cs.length() > 0) return cs.toString();
         }
-        String cls = v.getClass().getName();
+        Class<?> clsObj = v.getClass();
+        String cls = clsObj.getName();
         if (cls.endsWith(".Label") || cls.endsWith(".Html")
                 || cls.contains("ajx3.widget.view.Label")
                 || cls.contains("ajx3.widget.view.Html")) {
             try {
-                Object cs = XposedHelpers.callMethod(v, "getText");
-                if (cs instanceof CharSequence && ((CharSequence) cs).length() > 0) {
-                    return cs.toString();
+                Method mGetText = getCachedMethod(LABEL_GET_TEXT_CACHE, clsObj, "getText");
+                if (mGetText != null) {
+                    Object cs = mGetText.invoke(v);
+                    if (cs instanceof CharSequence && ((CharSequence) cs).length() > 0) {
+                        return cs.toString();
+                    }
                 }
             } catch (Throwable ignored) {
             }
             try {
-                Field f = XposedHelpers.findField(v.getClass(), "mText");
-                Object val = f.get(v);
-                if (val instanceof String && !((String) val).isEmpty()) {
-                    return (String) val;
+                Field f = getCachedField(LABEL_MTEXT_CACHE, clsObj, "mText");
+                if (f != null) {
+                    Object val = f.get(v);
+                    if (val instanceof String && !((String) val).isEmpty()) {
+                        return (String) val;
+                    }
                 }
             } catch (Throwable ignored) {
             }
             try {
-                Field lf = XposedHelpers.findField(v.getClass(), "mLayout");
-                Object layout = lf.get(v);
-                if (layout instanceof android.text.Layout) {
-                    CharSequence lt = ((android.text.Layout) layout).getText();
-                    if (lt != null && lt.length() > 0) return lt.toString();
+                Field lf = getCachedField(LABEL_MLAYOUT_CACHE, clsObj, "mLayout");
+                if (lf != null) {
+                    Object layout = lf.get(v);
+                    if (layout instanceof android.text.Layout) {
+                        CharSequence lt = ((android.text.Layout) layout).getText();
+                        if (lt != null && lt.length() > 0) return lt.toString();
+                    }
                 }
             } catch (Throwable ignored) {
             }
