@@ -85,7 +85,7 @@ public class MainActivity extends Activity {
                     "高德地图",
                     Prefs.PKG_AMAP,
                     Prefs.KEY_AMAP,
-                    "开屏广告 · 底栏仅留首页/打车/我的 · 精简首页与我的",
+                    "仅去除开屏广告",
                     "高",
                     0xFF0284C7
             )
