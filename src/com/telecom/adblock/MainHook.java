@@ -24,7 +24,10 @@ import com.fuckad.xposed.callbacks.XC_LoadPackage;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.Collections;
 import java.util.List;
+import java.util.Set;
+import java.util.WeakHashMap;
 
 /**
  * Splash-ad and popup-dialog ad blocker for China Telecom (com.ct.client).
@@ -51,7 +54,9 @@ public class MainHook {
     private static final int MAX_APP_ATTACH_RETRIES = 400;
 
     private static volatile boolean earlyInstalled = false;
-    private static volatile boolean lifecycleRegistered = false;
+    private static final Set<Application> REGISTERED_APPS =
+            Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
+    private static volatile boolean realAppRegistered = false;
     private static volatile boolean isSplashActive = false;
     private static volatile boolean splashAdSeen = false;
     private static volatile long splashStartMs = 0L;
@@ -105,19 +110,20 @@ public class MainHook {
      * standard ActivityLifecycleCallbacks (completely immune to ArtMethod unhooking).
      */
     private static void scheduleLifecycleAttach(final int attempt) {
-        if (lifecycleRegistered || attempt > MAX_APP_ATTACH_RETRIES) {
+        if (realAppRegistered || attempt > MAX_APP_ATTACH_RETRIES) {
             return;
         }
         MAIN_HANDLER.postDelayed(() -> {
-            if (lifecycleRegistered) {
+            if (realAppRegistered) {
                 return;
             }
             Application app = getCurrentApplication();
             if (app != null) {
                 registerLifecycleCallbacks(app, "currentApplication@" + attempt);
-                return;
             }
-            scheduleLifecycleAttach(attempt + 1);
+            if (!realAppRegistered) {
+                scheduleLifecycleAttach(attempt + 1);
+            }
         }, attempt < 10 ? 0L : 15L);
     }
 
@@ -133,11 +139,18 @@ public class MainHook {
         }
     }
 
+    private static boolean isStubApplication(Application app) {
+        String name = app.getClass().getName();
+        return name.startsWith("s.h.e.l.l.") || name.contains("StubApp");
+    }
+
     private static synchronized void registerLifecycleCallbacks(Application app, String source) {
-        if (lifecycleRegistered || app == null) {
+        if (app == null || !REGISTERED_APPS.add(app)) {
             return;
         }
-        lifecycleRegistered = true;
+        if (!isStubApplication(app)) {
+            realAppRegistered = true;
+        }
         ensureIds(app);
         app.registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks() {
             @Override
@@ -174,7 +187,9 @@ public class MainHook {
                 }
             }
         });
-        log("Registered ActivityLifecycleCallbacks via " + source + " app=" + app.getClass().getName());
+        log("Registered ActivityLifecycleCallbacks via " + source
+                + " app=" + app.getClass().getName()
+                + " real=" + (!isStubApplication(app)));
     }
 
     private static void hookAttachBaseContextFallback() {
@@ -183,7 +198,7 @@ public class MainHook {
             XposedBridge.hookMethod(attach, new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
-                    if (!lifecycleRegistered && param.thisObject instanceof Application) {
+                    if (param.thisObject instanceof Application) {
                         registerLifecycleCallbacks((Application) param.thisObject, "attachBaseContext");
                     }
                 }
