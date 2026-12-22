@@ -1,13 +1,17 @@
 package com.telecom.adblock;
 
 import android.app.Activity;
+import android.app.Application;
 import android.app.Dialog;
+import android.app.Instrumentation;
 import android.content.Context;
+import android.content.Intent;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Message;
 import android.os.SystemClock;
+import android.util.Log;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -20,30 +24,32 @@ import com.fuckad.xposed.XposedHelpers;
 import com.fuckad.xposed.callbacks.XC_LoadPackage;
 
 import java.lang.reflect.Method;
+import java.util.Collections;
+import java.util.Set;
+import java.util.WeakHashMap;
 
 /**
  * Splash-ad and popup-dialog ad blocker for China Telecom (com.ct.client).
  *
- * Designed specifically for China Telecom's Bangcle (s.h.e.l.l.S / libmsec.so) packed binary:
- * installs lightweight system hooks (Activity / Dialog / Splash-gated Handler) in
- * onPackageLoaded without relying on onPackageReady, and avoids global View hooks so normal
- * UI scrolling stays completely native and lag-free.
- *
- * Verified layouts from com.ct.client 13.1.0 (resources.arsc):
- * - Splash promo: layout/activity_splash_new (rlSplashImage, ivLogo, tvShare, btSkip, rlLink, ivLink)
- * - Home promo popup: layout/dialog_for_login (rlBg, rlActivity, ivBg, tvAdMark, rlIcon, ivIcon, close, cbNoMore)
- * - Lottie promo popup: layout/dialog_for_lottie (lottieSolar, ivClose)
+ * Uses both early framework hooks AND post-unpack direct hooks (via Application.attachBaseContext
+ * and Instrumentation.newActivity) because Bangcle (s.h.e.l.l.S / libexec.so) decrypts real DEX
+ * classes after onPackageLoaded/onPackageReady. Zero global View hooks.
  */
 public class MainHook {
 
     static final String TAG = "[TelecomAdBlock] ";
+    private static final String LOGCAT_TAG = "FuckAdTelecom";
     private static final String TARGET_PKG = "com.ct.client";
     private static final String SPLASH_ACTIVITY = "com.ct.client.activity.SplashActivity";
     private static final String WARM_START_ACTIVITY = "com.ct.client.push.WarmStartActivity";
     private static final String MAIN_ACTIVITY = "com.ct.client.activity.MainActivity";
+    private static final String CONFIRM_DIALOG_ACTIVITY = "com.ct.client.common.ConfirmDialogActivity";
 
     private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
     private static final long MAX_SPLASH_POLL_MS = 8000L;
+
+    private static final Set<ClassLoader> HOOKED_APP_LOADERS =
+            Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
 
     private static volatile boolean earlyInstalled = false;
     private static volatile boolean isSplashActive = false;
@@ -52,6 +58,8 @@ public class MainHook {
     private static volatile long lastSkipClickMs = 0L;
     private static volatile boolean splashInfoLogged = false;
     private static volatile boolean idsResolved = false;
+    private static volatile boolean splashHookedDirect = false;
+    private static volatile boolean attachLogged = false;
 
     // Splash resource IDs (resolved dynamically via getIdentifier)
     private static volatile int idBtSkip = 0;
@@ -68,12 +76,18 @@ public class MainHook {
     private static volatile int idLottieSolar = 0;
     private static volatile int idIvClose = 0;
 
+    private static void log(String msg) {
+        XposedBridge.log(TAG + msg);
+        Log.i(LOGCAT_TAG, msg);
+    }
+
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
         if (lpparam == null || !TARGET_PKG.equals(lpparam.packageName)) {
             return;
         }
-        XposedBridge.log(TAG + "Loaded process: " + lpparam.processName);
+        log("Loaded process: " + lpparam.processName);
         installEarly();
+        tryHookUnpackedClasses(lpparam.classLoader, "onPackageReady");
     }
 
     public static synchronized void installEarly() {
@@ -81,11 +95,155 @@ public class MainHook {
             return;
         }
         int ok = 0;
+        if (hookUnpackTriggers()) ok++;
         if (hookActivities()) ok++;
         if (hookDialogs()) ok++;
         if (hookSplashTimers()) ok++;
         earlyInstalled = true;
-        XposedBridge.log(TAG + "installEarly done groups=" + ok + "/3");
+        log("installEarly done groups=" + ok + "/4");
+    }
+
+    private static boolean hookUnpackTriggers() {
+        int hits = 0;
+        try {
+            Method attach = Application.class.getDeclaredMethod("attachBaseContext", Context.class);
+            XposedBridge.hookMethod(attach, new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    Object ctxObj = param.args != null && param.args.length > 0 ? param.args[0] : null;
+                    if (ctxObj instanceof Context) {
+                        Context ctx = (Context) ctxObj;
+                        if (!attachLogged) {
+                            attachLogged = true;
+                            log("Application.attachBaseContext after: app="
+                                    + (param.thisObject == null ? "null" : param.thisObject.getClass().getName())
+                                    + " cl=" + ctx.getClassLoader().getClass().getName());
+                        }
+                        tryHookUnpackedClasses(ctx.getClassLoader(), "attachBaseContext");
+                    }
+                }
+            });
+            hits++;
+        } catch (Throwable t) {
+            log("hook Application.attachBaseContext failed: " + t);
+        }
+
+        try {
+            Method callApp = Instrumentation.class.getDeclaredMethod(
+                    "callApplicationOnCreate", Application.class);
+            XposedBridge.hookMethod(callApp, new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    if (param.args != null && param.args.length > 0 && param.args[0] instanceof Application) {
+                        Application app = (Application) param.args[0];
+                        tryHookUnpackedClasses(app.getClass().getClassLoader(), "callAppOnCreate");
+                    }
+                }
+            });
+            hits++;
+        } catch (Throwable t) {
+            log("hook Instrumentation.callApplicationOnCreate failed: " + t);
+        }
+
+        try {
+            Method newAct = Instrumentation.class.getDeclaredMethod(
+                    "newActivity", ClassLoader.class, String.class, Intent.class);
+            XposedBridge.hookMethod(newAct, new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    if (param.args != null && param.args.length >= 2
+                            && param.args[0] instanceof ClassLoader) {
+                        String cls = String.valueOf(param.args[1]);
+                        if (isSplashActivity(cls) || MAIN_ACTIVITY.equals(cls)
+                                || CONFIRM_DIALOG_ACTIVITY.equals(cls)) {
+                            log("newActivity: " + cls);
+                        }
+                        tryHookUnpackedClasses((ClassLoader) param.args[0], "newActivity");
+                    }
+                }
+            });
+            hits++;
+        } catch (Throwable t) {
+            log("hook Instrumentation.newActivity failed: " + t);
+        }
+
+        try {
+            Method callCreate = Instrumentation.class.getDeclaredMethod(
+                    "callActivityOnCreate", Activity.class, Bundle.class);
+            XposedBridge.hookMethod(callCreate, new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    if (param.args != null && param.args.length > 0 && param.args[0] instanceof Activity) {
+                        Activity act = (Activity) param.args[0];
+                        onActivityCreateBefore(act, "callActivityOnCreate");
+                    }
+                }
+
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    if (param.args != null && param.args.length > 0 && param.args[0] instanceof Activity) {
+                        Activity act = (Activity) param.args[0];
+                        onActivityCreateAfter(act, "callActivityOnCreate");
+                    }
+                }
+            });
+            hits++;
+        } catch (Throwable t) {
+            log("hook Instrumentation.callActivityOnCreate failed: " + t);
+        }
+
+        log("hookUnpackTriggers hits=" + hits + "/4");
+        return hits > 0;
+    }
+
+    public static void tryHookUnpackedClasses(ClassLoader cl, String source) {
+        if (cl == null || splashHookedDirect || HOOKED_APP_LOADERS.contains(cl)) {
+            return;
+        }
+        Class<?> splashCls = XposedHelpers.findClassIfExists(SPLASH_ACTIVITY, cl);
+        if (splashCls == null) {
+            return;
+        }
+        if (!HOOKED_APP_LOADERS.add(cl)) {
+            return;
+        }
+        splashHookedDirect = true;
+        log("Attached unpacked ClassLoader via " + source + ": " + cl.getClass().getName());
+
+        try {
+            XposedHelpers.findAndHookMethod(splashCls, "onCreate", Bundle.class, new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    onActivityCreateBefore((Activity) param.thisObject, "SplashActivity.onCreate");
+                }
+
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    onActivityCreateAfter((Activity) param.thisObject, "SplashActivity.onCreate");
+                }
+            });
+            log("Hooked SplashActivity.onCreate directly");
+        } catch (Throwable t) {
+            log("Hook SplashActivity.onCreate failed: " + t);
+        }
+
+        Class<?> confirmCls = XposedHelpers.findClassIfExists(CONFIRM_DIALOG_ACTIVITY, cl);
+        if (confirmCls != null) {
+            try {
+                XposedHelpers.findAndHookMethod(confirmCls, "onCreate", Bundle.class, new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        Activity act = (Activity) param.thisObject;
+                        if (act != null) {
+                            checkPromoActivity(act);
+                        }
+                    }
+                });
+                log("Hooked ConfirmDialogActivity.onCreate directly");
+            } catch (Throwable t) {
+                log("Hook ConfirmDialogActivity.onCreate failed: " + t);
+            }
+        }
     }
 
     private static void ensureIds(Context ctx) {
@@ -111,14 +269,16 @@ public class MainHook {
                 idIvClose = resId(ctx, "ivClose");
 
                 idsResolved = (idBtSkip != 0 || idClose != 0 || idCbNoMore != 0);
-                XposedBridge.log(TAG + "Resolved IDs: btSkip=" + hex(idBtSkip)
+                log("Resolved IDs: btSkip=" + hex(idBtSkip)
+                        + " ivLogo=" + hex(idIvLogo)
+                        + " tvShare=" + hex(idTvShare)
+                        + " rlLink=" + hex(idRlLink)
                         + " rlActivity=" + hex(idRlActivity)
                         + " ivBg=" + hex(idIvBg)
                         + " close=" + hex(idClose)
-                        + " cbNoMore=" + hex(idCbNoMore)
-                        + " lottieSolar=" + hex(idLottieSolar));
+                        + " cbNoMore=" + hex(idCbNoMore));
             } catch (Throwable t) {
-                XposedBridge.log(TAG + "ensureIds failed: " + t);
+                log("ensureIds failed: " + t);
             }
         }
     }
@@ -136,34 +296,12 @@ public class MainHook {
             XposedHelpers.findAndHookMethod(Activity.class, "onCreate", Bundle.class, new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
-                    Activity activity = (Activity) param.thisObject;
-                    if (activity == null) {
-                        return;
-                    }
-                    String name = activity.getClass().getName();
-                    if (isSplashActivity(name)) {
-                        ensureIds(activity);
-                        isSplashActive = true;
-                        splashAdSeen = false;
-                        splashStartMs = SystemClock.uptimeMillis();
-                        lastSkipClickMs = 0L;
-                        splashInfoLogged = false;
-                        XposedBridge.log(TAG + "Splash active: " + name);
-                    } else if (MAIN_ACTIVITY.equals(name)) {
-                        isSplashActive = false;
-                        splashAdSeen = false;
-                    }
+                    onActivityCreateBefore((Activity) param.thisObject, "Activity.onCreate");
                 }
 
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
-                    Activity activity = (Activity) param.thisObject;
-                    if (activity == null) {
-                        return;
-                    }
-                    if (isSplashActivity(activity.getClass().getName())) {
-                        scheduleSplashPoll(activity, 0L);
-                    }
+                    onActivityCreateAfter((Activity) param.thisObject, "Activity.onCreate");
                 }
             });
 
@@ -201,8 +339,92 @@ public class MainHook {
             });
             return true;
         } catch (Throwable t) {
-            XposedBridge.log(TAG + "hookActivities failed: " + t);
+            log("hookActivities failed: " + t);
             return false;
+        }
+    }
+
+    private static void onActivityCreateBefore(Activity activity, String source) {
+        if (activity == null) {
+            return;
+        }
+        String name = activity.getClass().getName();
+        if (isSplashActivity(name)) {
+            ensureIds(activity);
+            isSplashActive = true;
+            splashAdSeen = false;
+            splashStartMs = SystemClock.uptimeMillis();
+            lastSkipClickMs = 0L;
+            splashInfoLogged = false;
+            log("Splash active (" + source + "): " + name);
+        } else if (MAIN_ACTIVITY.equals(name)) {
+            isSplashActive = false;
+            splashAdSeen = false;
+            log("MainActivity active (" + source + ")");
+        }
+    }
+
+    private static void onActivityCreateAfter(Activity activity, String source) {
+        if (activity == null) {
+            return;
+        }
+        String name = activity.getClass().getName();
+        if (isSplashActivity(name)) {
+            scheduleSplashPoll(activity, 0L);
+        } else if (CONFIRM_DIALOG_ACTIVITY.equals(name)) {
+            checkPromoActivity(activity);
+        }
+    }
+
+    private static void checkPromoActivity(final Activity activity) {
+        if (activity == null || activity.isFinishing()) {
+            return;
+        }
+        ensureIds(activity);
+        String reason = matchPromoViews(
+                idRlActivity != 0 ? activity.findViewById(idRlActivity) : null,
+                idIvBg != 0 ? activity.findViewById(idIvBg) : null,
+                idClose != 0 ? activity.findViewById(idClose) : null,
+                idCbNoMore != 0 ? activity.findViewById(idCbNoMore) : null,
+                idTvAdMark != 0 ? activity.findViewById(idTvAdMark) : null,
+                idLottieSolar != 0 ? activity.findViewById(idLottieSolar) : null,
+                idIvClose != 0 ? activity.findViewById(idIvClose) : null);
+        if (reason != null) {
+            log("Closing ConfirmDialogActivity promo (" + reason + ")");
+            Window w = activity.getWindow();
+            if (w != null) {
+                w.setDimAmount(0f);
+                View d = w.getDecorView();
+                if (d != null) {
+                    d.setAlpha(0f);
+                    d.setVisibility(View.GONE);
+                }
+            }
+            MAIN_HANDLER.post(() -> {
+                try {
+                    if (idCbNoMore != 0) {
+                        View cb = activity.findViewById(idCbNoMore);
+                        if (cb instanceof CheckBox && !((CheckBox) cb).isChecked()) {
+                            ((CheckBox) cb).setChecked(true);
+                        }
+                    }
+                    View closeBtn = idClose != 0 ? activity.findViewById(idClose) : null;
+                    if (closeBtn != null && closeBtn.hasOnClickListeners()) {
+                        closeBtn.performClick();
+                    }
+                    if (!activity.isFinishing()) {
+                        activity.finish();
+                        activity.overridePendingTransition(0, 0);
+                    }
+                } catch (Throwable t) {
+                    try {
+                        activity.finish();
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
+        } else {
+            log("ConfirmDialogActivity kept (not promo layout)");
         }
     }
 
@@ -223,14 +445,13 @@ public class MainHook {
         if (elapsed > MAX_SPLASH_POLL_MS) {
             if (!splashInfoLogged) {
                 splashInfoLogged = true;
-                XposedBridge.log(TAG + "Splash poll timeout (" + elapsed + "ms), adSeen=" + splashAdSeen);
+                log("Splash poll timeout (" + elapsed + "ms), adSeen=" + splashAdSeen);
             }
             return;
         }
         try {
             ensureIds(activity);
 
-            // Detect splash promo screen and suppress its visual flash immediately
             View shareBtn = idTvShare != 0 ? activity.findViewById(idTvShare) : null;
             View linkBox = idRlLink != 0 ? activity.findViewById(idRlLink) : null;
             View skipBtn = idBtSkip != 0 ? activity.findViewById(idBtSkip) : null;
@@ -253,9 +474,9 @@ public class MainHook {
                 }
             }
 
-            if (!splashInfoLogged && (adVisible || elapsed >= 1200L)) {
+            if (!splashInfoLogged && (adVisible || elapsed >= 1000L)) {
                 splashInfoLogged = true;
-                XposedBridge.log(TAG + "Splash state @" + elapsed + "ms:"
+                log("Splash state @" + elapsed + "ms:"
                         + " adVisible=" + adVisible
                         + " skip=" + (skipBtn == null ? "null"
                         : ("vis=" + skipBtn.getVisibility() + ",click=" + skipBtn.hasOnClickListeners()))
@@ -272,16 +493,15 @@ public class MainHook {
                     if (!clicked && skipBtn.isEnabled()) {
                         skipBtn.callOnClick();
                     }
-                    XposedBridge.log(TAG + "Triggered skip click=" + clicked
+                    log("Triggered skip click=" + clicked
                             + " vis=" + skipBtn.getVisibility()
                             + " elapsed=" + elapsed + "ms");
                 }
             }
         } catch (Throwable t) {
-            XposedBridge.log(TAG + "attemptSplashSkip failed: " + t);
+            log("attemptSplashSkip failed: " + t);
         }
 
-        // Keep polling while SplashActivity is still on screen (stops as soon as MainActivity starts)
         if (isSplashActive && !activity.isFinishing()) {
             long nextDelay = elapsed < 600L ? 40L : (elapsed < 2500L ? 100L : 200L);
             scheduleSplashPoll(activity, nextDelay);
@@ -342,7 +562,7 @@ public class MainHook {
                         return;
                     }
                     ensureIds(dialog.getContext());
-                    if (isPromoPopupDialog(dialog)) {
+                    if (matchPromoPopupReason(dialog) != null) {
                         suppressDialogWindow(dialog);
                     }
                 }
@@ -357,51 +577,46 @@ public class MainHook {
                     String reason = matchPromoPopupReason(dialog);
                     if (reason != null) {
                         suppressDialogWindow(dialog);
-                        XposedBridge.log(TAG + "Dismissing popup ad (" + reason + "): "
-                                + dialog.getClass().getName());
+                        log("Dismissing popup ad (" + reason + "): " + dialog.getClass().getName());
                         dismissPopupCleanly(dialog);
                     } else {
                         String cls = dialog.getClass().getName();
                         if (cls.startsWith("com.ct.client.") && hasCbNoMore(dialog)) {
-                            XposedBridge.log(TAG + "Observed dialog with cbNoMore: " + cls);
+                            log("Observed dialog with cbNoMore: " + cls);
                         }
                     }
                 }
             });
             return true;
         } catch (Throwable t) {
-            XposedBridge.log(TAG + "hookDialogs failed: " + t);
+            log("hookDialogs failed: " + t);
             return false;
         }
     }
 
-    private static boolean isPromoPopupDialog(Dialog dialog) {
-        return matchPromoPopupReason(dialog) != null;
-    }
-
     private static String matchPromoPopupReason(Dialog dialog) {
         try {
-            // Exact signature #1: layout/dialog_for_login (home/login promo poster popup)
-            // Contains rlActivity + ivBg + close + cbNoMore (and optional tvAdMark).
-            if (idRlActivity != 0 && idIvBg != 0 && idClose != 0 && idCbNoMore != 0) {
-                View rlActivity = dialog.findViewById(idRlActivity);
-                View ivBg = dialog.findViewById(idIvBg);
-                View closeBtn = dialog.findViewById(idClose);
-                View cbNoMore = dialog.findViewById(idCbNoMore);
-                if (rlActivity != null && ivBg != null && closeBtn != null && cbNoMore != null) {
-                    boolean hasAdMark = idTvAdMark != 0 && dialog.findViewById(idTvAdMark) != null;
-                    return hasAdMark ? "dialog_for_login+adMark" : "dialog_for_login";
-                }
-            }
-            // Exact signature #2: layout/dialog_for_lottie (fullscreen Lottie promo popup)
-            if (idLottieSolar != 0 && idIvClose != 0) {
-                View lottie = dialog.findViewById(idLottieSolar);
-                View ivClose = dialog.findViewById(idIvClose);
-                if (lottie != null && ivClose != null) {
-                    return "dialog_for_lottie";
-                }
-            }
+            return matchPromoViews(
+                    idRlActivity != 0 ? dialog.findViewById(idRlActivity) : null,
+                    idIvBg != 0 ? dialog.findViewById(idIvBg) : null,
+                    idClose != 0 ? dialog.findViewById(idClose) : null,
+                    idCbNoMore != 0 ? dialog.findViewById(idCbNoMore) : null,
+                    idTvAdMark != 0 ? dialog.findViewById(idTvAdMark) : null,
+                    idLottieSolar != 0 ? dialog.findViewById(idLottieSolar) : null,
+                    idIvClose != 0 ? dialog.findViewById(idIvClose) : null);
         } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static String matchPromoViews(View rlActivity, View ivBg, View closeBtn,
+                                          View cbNoMore, View tvAdMark,
+                                          View lottie, View ivClose) {
+        if (rlActivity != null && ivBg != null && closeBtn != null && cbNoMore != null) {
+            return tvAdMark != null ? "dialog_for_login+adMark" : "dialog_for_login";
+        }
+        if (lottie != null && ivClose != null) {
+            return "dialog_for_lottie";
         }
         return null;
     }
@@ -432,7 +647,6 @@ public class MainHook {
     private static void dismissPopupCleanly(final Dialog dialog) {
         MAIN_HANDLER.post(() -> {
             try {
-                // Check "7天内不再提示" / "不再弹出" if present so app state records suppression
                 if (idCbNoMore != 0) {
                     View cb = dialog.findViewById(idCbNoMore);
                     if (cb instanceof CheckBox && !((CheckBox) cb).isChecked()) {
@@ -480,15 +694,14 @@ public class MainHook {
                 }
                 String caller = findSplashStackFrame();
                 if (caller != null) {
-                    XposedBridge.log(TAG + "Accelerated splash timer "
-                            + delay + "ms -> 50ms (" + caller + ")");
+                    log("Accelerated splash timer " + delay + "ms -> 50ms (" + caller + ")");
                     return chain.proceed(new Object[]{chain.getArg(0), now + 50L});
                 }
                 return chain.proceed();
             });
             return true;
         } catch (Throwable t) {
-            XposedBridge.log(TAG + "hookSplashTimers failed: " + t);
+            log("hookSplashTimers failed: " + t);
             return false;
         }
     }
