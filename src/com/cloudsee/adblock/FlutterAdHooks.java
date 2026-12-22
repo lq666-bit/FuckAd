@@ -8,9 +8,9 @@ import java.util.Collections;
 import java.util.Set;
 import java.util.WeakHashMap;
 
-import de.robv.android.xposed.XC_MethodHook;
-import de.robv.android.xposed.XposedBridge;
-import de.robv.android.xposed.XposedHelpers;
+import com.fuckad.xposed.XC_MethodHook;
+import com.fuckad.xposed.XposedBridge;
+import com.fuckad.xposed.XposedHelpers;
 
 /**
  * Blocks Flutter-embedded banner ad PlatformViews (e.g. "banner_android_view" discovered in

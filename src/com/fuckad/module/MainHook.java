@@ -1,20 +1,36 @@
 package com.fuckad.module;
 
-import de.robv.android.xposed.IXposedHookLoadPackage;
-import de.robv.android.xposed.XposedBridge;
-import de.robv.android.xposed.callbacks.XC_LoadPackage;
+import com.fuckad.xposed.XposedBridge;
+import com.fuckad.xposed.callbacks.XC_LoadPackage;
 
-public class MainHook implements IXposedHookLoadPackage {
+import io.github.libxposed.api.XposedModule;
+
+public class MainHook extends XposedModule {
 
     private static final String TAG = "[FuckAd] ";
+    private String currentProcessName = "";
 
     @Override
-    public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
-        if (lpparam == null || lpparam.packageName == null) {
+    public void onModuleLoaded(ModuleLoadedParam param) {
+        currentProcessName = param.getProcessName() == null ? "" : param.getProcessName();
+        XposedBridge.init(this, currentProcessName);
+    }
+
+    @Override
+    public void onPackageReady(PackageReadyParam param) {
+        if (param == null || param.getPackageName() == null) {
             return;
         }
 
-        String pkg = lpparam.packageName;
+        String pkg = param.getPackageName();
+        XC_LoadPackage.LoadPackageParam lpparam = new XC_LoadPackage.LoadPackageParam(
+                pkg,
+                currentProcessName,
+                param.getClassLoader(),
+                param.getApplicationInfo(),
+                param.isFirstPackage()
+        );
+
         if (Prefs.PKG_CTRIP.equals(pkg)) {
             if (!Prefs.isEnabledInHook(pkg)) {
                 XposedBridge.log(TAG + "Skipped " + pkg + " (switch OFF)");

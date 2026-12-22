@@ -1,10 +1,11 @@
 package com.fuckad.module;
 
-import android.annotation.SuppressLint;
 import android.content.Context;
 import android.content.SharedPreferences;
 
-import de.robv.android.xposed.XSharedPreferences;
+import com.fuckad.xposed.XposedBridge;
+
+import io.github.libxposed.api.XposedModule;
 
 public final class Prefs {
 
@@ -33,49 +34,24 @@ public final class Prefs {
     }
 
     /**
-     * Called inside target app process (Xposed hook).
-     * Defaults to true (ad-block enabled) if prefs cannot be read yet.
+     * Called inside target app process (libxposed API 102 hook).
+     * Reads remote SharedPreferences provided by the framework; defaults to true.
      */
     public static boolean isEnabledInHook(String pkg) {
         String key = keyForPackage(pkg);
         if (key == null) return false;
         try {
-            XSharedPreferences xsp = new XSharedPreferences(MODULE_PKG, PREFS_NAME);
-            xsp.reload();
-            java.io.File f = xsp.getFile();
-            boolean exists = f != null && f.exists();
-            boolean readable = f != null && f.canRead();
-            boolean contains = xsp.contains(key);
-            boolean val = xsp.getBoolean(key, true);
-            de.robv.android.xposed.XposedBridge.log(
-                    "[FuckAd] Prefs read pkg=" + pkg
-                            + " key=" + key
-                            + " file=" + (f != null ? f.getAbsolutePath() : "null")
-                            + " exists=" + exists
-                            + " readable=" + readable
-                            + " contains=" + contains
-                            + " value=" + val
-            );
+            XposedModule mod = XposedBridge.getModule();
+            if (mod == null) return true;
+            SharedPreferences sp = mod.getRemotePreferences(PREFS_NAME);
+            boolean contains = sp.contains(key);
+            boolean val = sp.getBoolean(key, true);
+            XposedBridge.log("[FuckAd] RemotePrefs read pkg=" + pkg
+                    + " key=" + key + " contains=" + contains + " value=" + val);
             return val;
         } catch (Throwable t) {
-            de.robv.android.xposed.XposedBridge.log("[FuckAd] Prefs read error: " + t);
+            XposedBridge.log("[FuckAd] RemotePrefs read error: " + t);
             return true;
-        }
-    }
-
-    /**
-     * Called inside FuckAd MainActivity.
-     * Uses LSPosed New XSharedPreferences (MODE_WORLD_READABLE) when module is active.
-     */
-    @SuppressLint("WorldReadableFiles")
-    @SuppressWarnings("deprecation")
-    public static SharedPreferences getWorldReadablePrefs(Context ctx) {
-        try {
-            return ctx.getSharedPreferences(PREFS_NAME, Context.MODE_WORLD_READABLE);
-        } catch (SecurityException ignored) {
-            return null;
-        } catch (Throwable ignored) {
-            return null;
         }
     }
 

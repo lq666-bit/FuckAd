@@ -19,14 +19,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-import de.robv.android.xposed.IXposedHookLoadPackage;
-import de.robv.android.xposed.XC_MethodHook;
-import de.robv.android.xposed.XC_MethodReplacement;
-import de.robv.android.xposed.XposedBridge;
-import de.robv.android.xposed.XposedHelpers;
-import de.robv.android.xposed.callbacks.XC_LoadPackage;
+import com.fuckad.xposed.XC_MethodHook;
+import com.fuckad.xposed.XC_MethodReplacement;
+import com.fuckad.xposed.XposedBridge;
+import com.fuckad.xposed.XposedHelpers;
+import com.fuckad.xposed.callbacks.XC_LoadPackage;
 
-public class MainHook implements IXposedHookLoadPackage {
+public class MainHook {
 
     private static final String TARGET_PKG = "com.xiaomi.market";
     private static final String TAG = "MarketAdBlock";
@@ -112,7 +111,6 @@ public class MainHook implements IXposedHookLoadPackage {
         XposedBridge.log("[" + TAG + "] " + where + " failed: " + t);
     }
 
-    @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
         if (!TARGET_PKG.equals(lpparam.packageName)) {
             return;

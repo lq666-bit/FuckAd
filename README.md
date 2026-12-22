@@ -16,11 +16,11 @@
 - 打开桌面 **FuckAd** 图标即可查看 3 个目标应用（含真实图标与版本号）及 LSPosed 激活状态。
 - **开关打开** → 对该应用实施去广告（默认开启）；**开关关闭** → 跳过 Hook。
 - 修改开关后，点击对应卡片可直达系统「应用详情」，点击「强行停止」并重新打开生效。
-- 使用 LSPosed New `XSharedPreferences`（`xposedsharedprefs=true`, `xposedminversion=93`）安全跨进程共享配置，无需 Root。
+- 使用 `libxposed API 102` 原生 `RemotePreferences`（`XposedService`）安全跨进程共享配置，无需 Root。
 
 ## 安装
 
-1. 安装 `FuckAd-v1.2.1.apk`（同签名可直接覆盖安装）。
+1. 安装 `FuckAd-v1.3.0.apk`（同签名可直接覆盖安装）。
 2. 在 LSPosed 中启用 **FuckAd**，作用域勾选 **携程旅行、应用商店、云视通、高德地图**。
 3. 停用或卸载原来的 3 个独立模块，避免重复 Hook。
 4. 强行停止目标应用后重新打开即可生效。

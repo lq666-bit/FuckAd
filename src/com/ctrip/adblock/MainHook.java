@@ -16,11 +16,10 @@ import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
 
-import de.robv.android.xposed.IXposedHookLoadPackage;
-import de.robv.android.xposed.XC_MethodHook;
-import de.robv.android.xposed.XposedBridge;
-import de.robv.android.xposed.XposedHelpers;
-import de.robv.android.xposed.callbacks.XC_LoadPackage;
+import com.fuckad.xposed.XC_MethodHook;
+import com.fuckad.xposed.XposedBridge;
+import com.fuckad.xposed.XposedHelpers;
+import com.fuckad.xposed.callbacks.XC_LoadPackage;
 
 /**
  * LSPosed/Xposed module for Ctrip (ctrip.android.view).
@@ -31,7 +30,7 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
  *  - hides home search, channel row, feed, "more products", AI bubble and header content
  *  - removes the "community" bottom tab
  */
-public class MainHook implements IXposedHookLoadPackage {
+public class MainHook {
 
     private static final String TAG = "[CtripAdBlock] ";
     private static final String TARGET_PACKAGE = "ctrip.android.view";
@@ -111,7 +110,6 @@ public class MainHook implements IXposedHookLoadPackage {
             "adsdk/getOldFriClubFloatView"
     ));
 
-    @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
         if (!TARGET_PACKAGE.equals(lpparam.packageName)) {
             return;

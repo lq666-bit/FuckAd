@@ -4,3 +4,5 @@ build/
 *.keystore
 libs/android.jar
 libs/r8.jar
+libs/*-102.0.0.jar
+libs/*-102.0.0.aar

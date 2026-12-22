@@ -32,6 +32,9 @@ import android.widget.Toast;
 import java.util.ArrayList;
 import java.util.List;
 
+import io.github.libxposed.service.XposedService;
+import io.github.libxposed.service.XposedServiceHelper;
+
 public class MainActivity extends Activity {
 
     private static class TargetApp {
@@ -104,6 +107,7 @@ public class MainActivity extends Activity {
 
     private SharedPreferences prefs;
     private boolean moduleActive;
+    private String frameworkInfo = "";
     private boolean isRefreshingUi;
 
     private TextView statusDotView;
@@ -119,6 +123,7 @@ public class MainActivity extends Activity {
         initColors();
         configureSystemBars();
         buildUi();
+        bindXposedService();
     }
 
     @Override
@@ -179,21 +184,47 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void loadPrefs() {
-        SharedPreferences wr = Prefs.getWorldReadablePrefs(this);
-        if (wr != null) {
-            moduleActive = true;
-            prefs = wr;
-            // Ensure prefs XML exists immediately with default ON values
-            if (prefs.getAll().isEmpty()) {
-                SharedPreferences.Editor ed = prefs.edit();
-                for (TargetApp app : TARGETS) {
-                    ed.putBoolean(app.prefKey, true);
+    private void bindXposedService() {
+        try {
+            XposedServiceHelper.registerListener(new XposedServiceHelper.OnServiceListener() {
+                @Override
+                public void onServiceBind(final XposedService service) {
+                    runOnUiThread(() -> {
+                        try {
+                            SharedPreferences remote = service.getRemotePreferences(Prefs.PREFS_NAME);
+                            moduleActive = true;
+                            frameworkInfo = service.getFrameworkName() + " " + service.getFrameworkVersion()
+                                    + " · API " + service.getApiVersion();
+                            prefs = remote;
+                            if (prefs.getAll().isEmpty()) {
+                                SharedPreferences.Editor ed = prefs.edit();
+                                for (TargetApp app : TARGETS) {
+                                    ed.putBoolean(app.prefKey, true);
+                                }
+                                ed.commit();
+                            }
+                        } catch (Throwable t) {
+                            moduleActive = false;
+                        }
+                        refreshUiOnly();
+                    });
                 }
-                ed.commit();
-            }
-        } else {
-            moduleActive = false;
+
+                @Override
+                public void onServiceDied(XposedService service) {
+                    runOnUiThread(() -> {
+                        moduleActive = false;
+                        prefs = Prefs.getFallbackPrefs(MainActivity.this);
+                        refreshUiOnly();
+                    });
+                }
+            });
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void loadPrefs() {
+        if (prefs == null) {
             prefs = Prefs.getFallbackPrefs(this);
         }
     }
@@ -517,9 +548,13 @@ public class MainActivity extends Activity {
     }
 
     private void refreshState() {
+        loadPrefs();
+        refreshUiOnly();
+    }
+
+    private void refreshUiOnly() {
         isRefreshingUi = true;
         try {
-            loadPrefs();
             for (int i = 0; i < TARGETS.length && i < itemSwitches.size(); i++) {
                 boolean enabled = prefs.getBoolean(TARGETS[i].prefKey, true);
                 itemSwitches.get(i).setChecked(enabled);
@@ -552,7 +587,9 @@ public class MainActivity extends Activity {
         if (moduleActive) {
             statusCardView.setBackground(roundedRect(accentGreenBg, 14, 1, isDark ? 0xFF174535 : 0xFFB8EAD7));
             statusDotView.setTextColor(accentGreen);
-            statusTextView.setText("LSPosed 模块已激活 · 配置已共享");
+            statusTextView.setText(frameworkInfo.isEmpty()
+                    ? "LSPosed API 102 已激活 · 远程配置已连接"
+                    : frameworkInfo + " · 远程配置已连接");
             statusTextView.setTextColor(accentGreen);
             countBadgeView.setText("已启用 " + onCount + " / " + TARGETS.length);
             countBadgeView.setTextColor(Color.WHITE);

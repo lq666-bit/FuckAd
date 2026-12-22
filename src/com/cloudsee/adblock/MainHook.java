@@ -9,25 +9,23 @@ import java.util.Collections;
 import java.util.Set;
 import java.util.WeakHashMap;
 
-import de.robv.android.xposed.IXposedHookLoadPackage;
-import de.robv.android.xposed.XC_MethodHook;
-import de.robv.android.xposed.XposedBridge;
-import de.robv.android.xposed.XposedHelpers;
-import de.robv.android.xposed.callbacks.XC_LoadPackage;
+import com.fuckad.xposed.XC_MethodHook;
+import com.fuckad.xposed.XposedBridge;
+import com.fuckad.xposed.XposedHelpers;
+import com.fuckad.xposed.callbacks.XC_LoadPackage;
 
 /**
  * Entry point for the CloudSee (com.jovetech.CloudSee.temp) LSPosed ad-block module.
  * Waits until the packer (s.h.e.l.l.S / com.mx.shell) has actually unpacked CloudSee's real DEX
  * before marking a ClassLoader as hooked and installing SDK/Flutter hooks.
  */
-public class MainHook implements IXposedHookLoadPackage {
+public class MainHook {
 
     static final String TAG = "[CloudSeeAdBlock] ";
     private static final String TARGET_PACKAGE = "com.jovetech.CloudSee.temp";
     private static final Set<ClassLoader> HOOKED_LOADERS =
             Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
 
-    @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
         if (!TARGET_PACKAGE.equals(lpparam.packageName)) {
             return;

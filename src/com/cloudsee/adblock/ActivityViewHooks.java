@@ -20,9 +20,9 @@ import android.widget.TextView;
 import java.util.HashSet;
 import java.util.Set;
 
-import de.robv.android.xposed.XC_MethodHook;
-import de.robv.android.xposed.XposedBridge;
-import de.robv.android.xposed.XposedHelpers;
+import com.fuckad.xposed.XC_MethodHook;
+import com.fuckad.xposed.XposedBridge;
+import com.fuckad.xposed.XposedHelpers;
 
 /**
  * Hooks Android Activity, Intent launching, SensorManager, Handler timers, Dialog, and ViewGroup

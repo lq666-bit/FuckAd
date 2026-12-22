@@ -19,12 +19,11 @@ import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.regex.Pattern;
 
-import de.robv.android.xposed.IXposedHookLoadPackage;
-import de.robv.android.xposed.XC_MethodHook;
-import de.robv.android.xposed.XC_MethodReplacement;
-import de.robv.android.xposed.XposedBridge;
-import de.robv.android.xposed.XposedHelpers;
-import de.robv.android.xposed.callbacks.XC_LoadPackage;
+import com.fuckad.xposed.XC_MethodHook;
+import com.fuckad.xposed.XC_MethodReplacement;
+import com.fuckad.xposed.XposedBridge;
+import com.fuckad.xposed.XposedHelpers;
+import com.fuckad.xposed.callbacks.XC_LoadPackage;
 
 /**
  * LSPosed/Xposed hook for Amap / 高德地图 (com.autonavi.minimap 17.06.0.2020).
@@ -37,7 +36,7 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
  *    hides 水豚噜噜/语音包/车标, closes the blank gap by moving 订单~借钱 up right below 足迹,
  *    hides 水豚噜噜全景地图/猜你喜欢 and everything below 订单~借钱, and pins scroll at top
  */
-public class MainHook implements IXposedHookLoadPackage {
+public class MainHook {
 
     private static final String TAG = "[AmapAdBlock] ";
     private static final String TARGET_PKG = "com.autonavi.minimap";
@@ -199,7 +198,6 @@ public class MainHook implements IXposedHookLoadPackage {
         XposedBridge.log(TAG + where + " failed: " + t);
     }
 
-    @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
         if (!TARGET_PKG.equals(lpparam.packageName)) {
             return;
