@@ -2,7 +2,6 @@ package com.fuckad.module;
 
 import android.app.Activity;
 import android.content.Intent;
-import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
@@ -25,12 +24,8 @@ import android.view.Window;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
-import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
-
-import java.util.ArrayList;
-import java.util.List;
 
 import io.github.libxposed.service.XposedService;
 import io.github.libxposed.service.XposedServiceHelper;
@@ -40,16 +35,14 @@ public class MainActivity extends Activity {
     private static class TargetApp {
         final String displayName;
         final String packageName;
-        final String prefKey;
         final String description;
         final String fallbackLetter;
         final int fallbackColor;
 
-        TargetApp(String displayName, String packageName, String prefKey,
+        TargetApp(String displayName, String packageName,
                   String description, String fallbackLetter, int fallbackColor) {
             this.displayName = displayName;
             this.packageName = packageName;
-            this.prefKey = prefKey;
             this.description = description;
             this.fallbackLetter = fallbackLetter;
             this.fallbackColor = fallbackColor;
@@ -60,7 +53,6 @@ public class MainActivity extends Activity {
             new TargetApp(
                     "携程旅行",
                     Prefs.PKG_CTRIP,
-                    Prefs.KEY_CTRIP,
                     "开屏 / 弹窗 / 横幅 · 精简首页、行程与我的（移除社区）",
                     "携",
                     0xFF2563EB
@@ -68,7 +60,6 @@ public class MainActivity extends Activity {
             new TargetApp(
                     "小米应用商店",
                     Prefs.PKG_MARKET,
-                    Prefs.KEY_MARKET,
                     "开屏 / 弹窗 · 精简首页、我的、搜索页与下载队列",
                     "商",
                     0xFFEA580C
@@ -76,7 +67,6 @@ public class MainActivity extends Activity {
             new TargetApp(
                     "云视通",
                     Prefs.PKG_CLOUDSEE,
-                    Prefs.KEY_CLOUDSEE,
                     "开屏 / 热启动 / 横幅 / 插屏与信息流 · 极简设备首页",
                     "云",
                     0xFF0891B2
@@ -84,7 +74,6 @@ public class MainActivity extends Activity {
             new TargetApp(
                     "高德地图",
                     Prefs.PKG_AMAP,
-                    Prefs.KEY_AMAP,
                     "仅去除开屏广告",
                     "高",
                     0xFF0284C7
@@ -92,7 +81,6 @@ public class MainActivity extends Activity {
             new TargetApp(
                     "中国电信",
                     Prefs.PKG_TELECOM,
-                    Prefs.KEY_TELECOM,
                     "去除开屏广告与首页弹窗广告",
                     "电",
                     0xFF1D4ED8
@@ -105,25 +93,19 @@ public class MainActivity extends Activity {
     private int cardBorderColor;
     private int textPrimary;
     private int textSecondary;
-    private int textMuted;
     private int accentGreen = 0xFF10B981;
     private int accentGreenBg;
     private int accentAmber = 0xFFF59E0B;
     private int accentAmberBg;
     private int badgeBg;
-    private int switchOffTrack;
 
-    private SharedPreferences prefs;
     private boolean moduleActive;
     private String frameworkInfo = "";
-    private boolean isRefreshingUi;
 
     private TextView statusDotView;
     private TextView statusTextView;
     private TextView countBadgeView;
     private LinearLayout statusCardView;
-    private final List<TextView> itemStatusViews = new ArrayList<>();
-    private final List<Switch> itemSwitches = new ArrayList<>();
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -137,7 +119,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        refreshState();
+        updateStatusUi();
     }
 
     private void initColors() {
@@ -149,22 +131,18 @@ public class MainActivity extends Activity {
             cardBorderColor = 0xFF262C36;
             textPrimary = 0xFFF3F4F6;
             textSecondary = 0xFFA1A7B3;
-            textMuted = 0xFF6B7280;
             accentGreenBg = 0xFF0E2920;
             accentAmberBg = 0xFF2C220E;
             badgeBg = 0xFF222833;
-            switchOffTrack = 0xFF333B48;
         } else {
             bgColor = 0xFFF4F6F9;
             cardColor = 0xFFFFFFFF;
             cardBorderColor = 0xFFE6EAF0;
             textPrimary = 0xFF111827;
             textSecondary = 0xFF4B5563;
-            textMuted = 0xFF9CA3AF;
             accentGreenBg = 0xFFE6F7F1;
             accentAmberBg = 0xFFFEF5E4;
             badgeBg = 0xFFEEF2F6;
-            switchOffTrack = 0xFFD1D5DB;
         }
     }
 
@@ -199,22 +177,13 @@ public class MainActivity extends Activity {
                 public void onServiceBind(final XposedService service) {
                     runOnUiThread(() -> {
                         try {
-                            SharedPreferences remote = service.getRemotePreferences(Prefs.PREFS_NAME);
                             moduleActive = true;
                             frameworkInfo = service.getFrameworkName() + " " + service.getFrameworkVersion()
                                     + " · API " + service.getApiVersion();
-                            prefs = remote;
-                            if (prefs.getAll().isEmpty()) {
-                                SharedPreferences.Editor ed = prefs.edit();
-                                for (TargetApp app : TARGETS) {
-                                    ed.putBoolean(app.prefKey, true);
-                                }
-                                ed.commit();
-                            }
                         } catch (Throwable t) {
                             moduleActive = false;
                         }
-                        refreshUiOnly();
+                        updateStatusUi();
                     });
                 }
 
@@ -222,8 +191,7 @@ public class MainActivity extends Activity {
                 public void onServiceDied(XposedService service) {
                     runOnUiThread(() -> {
                         moduleActive = false;
-                        prefs = Prefs.getFallbackPrefs(MainActivity.this);
-                        refreshUiOnly();
+                        updateStatusUi();
                     });
                 }
             });
@@ -231,15 +199,7 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void loadPrefs() {
-        if (prefs == null) {
-            prefs = Prefs.getFallbackPrefs(this);
-        }
-    }
-
     private void buildUi() {
-        loadPrefs();
-
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(bgColor);
         scroll.setFillViewport(true);
@@ -251,19 +211,16 @@ public class MainActivity extends Activity {
         scroll.addView(root, new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // Header
         root.addView(buildHeader());
 
-        // Activation status card
         statusCardView = buildStatusCard();
         LinearLayout.LayoutParams statusLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         statusLp.topMargin = dp(20);
         root.addView(statusCardView, statusLp);
 
-        // Section label
         TextView section = new TextView(this);
-        section.setText("目标应用 · 打开开关即实施去广告");
+        section.setText("已适配应用 · 默认全部开启");
         section.setTextSize(13f);
         section.setTextColor(textSecondary);
         section.setTypeface(Typeface.DEFAULT_BOLD);
@@ -274,9 +231,6 @@ public class MainActivity extends Activity {
         secLp.leftMargin = dp(4);
         root.addView(section, secLp);
 
-        // Target app cards
-        itemStatusViews.clear();
-        itemSwitches.clear();
         for (int i = 0; i < TARGETS.length; i++) {
             View card = buildTargetCard(TARGETS[i]);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
@@ -285,7 +239,6 @@ public class MainActivity extends Activity {
             root.addView(card, lp);
         }
 
-        // Footer hint card
         root.addView(buildFooterHint(), makeTopMarginLp(24));
 
         setContentView(scroll);
@@ -304,8 +257,7 @@ public class MainActivity extends Activity {
         clipBg.setCornerRadius(dp(14));
         logo.setBackground(clipBg);
         logo.setClipToOutline(true);
-        LinearLayout.LayoutParams logoLp = new LinearLayout.LayoutParams(dp(56), dp(56));
-        row.addView(logo, logoLp);
+        row.addView(logo, new LinearLayout.LayoutParams(dp(56), dp(56)));
 
         LinearLayout texts = new LinearLayout(this);
         texts.setOrientation(LinearLayout.VERTICAL);
@@ -382,7 +334,7 @@ public class MainActivity extends Activity {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.HORIZONTAL);
         card.setGravity(Gravity.CENTER_VERTICAL);
-        card.setPadding(dp(16), dp(16), dp(14), dp(16));
+        card.setPadding(dp(16), dp(16), dp(16), dp(16));
 
         GradientDrawable bg = roundedRect(cardColor, 18, 1, cardBorderColor);
         int rippleColor = isDark ? 0x22FFFFFF : 0x14000000;
@@ -391,17 +343,13 @@ public class MainActivity extends Activity {
         card.setFocusable(true);
         card.setOnClickListener(v -> openAppDetails(app.packageName));
 
-        // App icon (real or fallback monogram)
-        View iconView = buildAppIcon(app);
-        card.addView(iconView, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        card.addView(buildAppIcon(app), new LinearLayout.LayoutParams(dp(48), dp(48)));
 
-        // Text column
         LinearLayout info = new LinearLayout(this);
         info.setOrientation(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams infoLp = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         infoLp.leftMargin = dp(14);
-        infoLp.rightMargin = dp(10);
         card.addView(info, infoLp);
 
         LinearLayout nameRow = new LinearLayout(this);
@@ -440,62 +388,7 @@ public class MainActivity extends Activity {
         descLp.topMargin = dp(4);
         info.addView(descTv, descLp);
 
-        final TextView stateTv = new TextView(this);
-        stateTv.setTextSize(11.5f);
-        stateTv.setTypeface(Typeface.DEFAULT_BOLD);
-        LinearLayout.LayoutParams stateLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        stateLp.topMargin = dp(6);
-        info.addView(stateTv, stateLp);
-        itemStatusViews.add(stateTv);
-
-        // Toggle switch
-        boolean enabled = prefs.getBoolean(app.prefKey, true);
-        Switch sw = createStyledSwitch(enabled);
-        sw.setOnCheckedChangeListener((buttonView, isChecked) -> {
-            if (isRefreshingUi) return;
-            SharedPreferences.Editor editor = prefs.edit();
-            editor.putBoolean(app.prefKey, isChecked);
-            boolean saved = editor.commit();
-            updateItemStatusText(stateTv, isChecked);
-            updateStatusUi();
-            String msg;
-            if (!moduleActive) {
-                msg = "未激活 LSPosed，开关暂存但不会生效";
-            } else if (!saved) {
-                msg = app.displayName + "：配置保存失败，请检查 LSPosed 状态";
-            } else {
-                msg = app.displayName + (isChecked ? "：已开启去广告，强行停止后生效" : "：已关闭去广告，强行停止后生效");
-            }
-            Toast.makeText(MainActivity.this, msg, Toast.LENGTH_SHORT).show();
-        });
-        card.addView(sw, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        itemSwitches.add(sw);
-
-        updateItemStatusText(stateTv, enabled);
         return card;
-    }
-
-    private Switch createStyledSwitch(boolean checked) {
-        Switch sw = new Switch(this);
-        sw.setChecked(checked);
-        sw.setShowText(false);
-        sw.setTextOff("");
-        sw.setTextOn("");
-        sw.setPadding(dp(4), dp(8), dp(2), dp(8));
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            int[][] states = new int[][]{
-                    new int[]{android.R.attr.state_checked},
-                    new int[]{}
-            };
-            ColorStateList trackTint = new ColorStateList(states, new int[]{accentGreen, switchOffTrack});
-            ColorStateList thumbTint = new ColorStateList(states, new int[]{Color.WHITE, Color.WHITE});
-            sw.setTrackTintList(trackTint);
-            sw.setThumbTintList(thumbTint);
-        }
-        return sw;
     }
 
     private View buildAppIcon(TargetApp app) {
@@ -541,9 +434,9 @@ public class MainActivity extends Activity {
         box.addView(tipTitle);
 
         TextView tipBody = new TextView(this);
-        tipBody.setText("• 开关打开时，对对应应用实施去广告与界面精简；关闭时则跳过 Hook。\n"
-                + "• 修改开关后，点击对应应用卡片即可跳转系统「应用详情」，点击「强行停止」后重新打开生效。\n"
-                + "• 合并后可在 LSPosed 中仅保留 FuckAd 并勾选对应目标应用。");
+        tipBody.setText("• 所有已勾选作用域的应用默认全部开启去广告。\n"
+                + "• 如需临时停用某个应用，直接在 LSPosed 作用域中取消勾选即可。\n"
+                + "• 点击任意应用卡片可直达系统「应用详情」进行强行停止。");
         tipBody.setTextSize(12f);
         tipBody.setTextColor(textSecondary);
         tipBody.setLineSpacing(dp(4), 1f);
@@ -555,51 +448,15 @@ public class MainActivity extends Activity {
         return box;
     }
 
-    private void refreshState() {
-        loadPrefs();
-        refreshUiOnly();
-    }
-
-    private void refreshUiOnly() {
-        isRefreshingUi = true;
-        try {
-            for (int i = 0; i < TARGETS.length && i < itemSwitches.size(); i++) {
-                boolean enabled = prefs.getBoolean(TARGETS[i].prefKey, true);
-                itemSwitches.get(i).setChecked(enabled);
-                updateItemStatusText(itemStatusViews.get(i), enabled);
-            }
-            updateStatusUi();
-        } finally {
-            isRefreshingUi = false;
-        }
-    }
-
-    private void updateItemStatusText(TextView tv, boolean enabled) {
-        if (enabled) {
-            tv.setText("● 已开启去广告");
-            tv.setTextColor(accentGreen);
-        } else {
-            tv.setText("○ 已关闭去广告");
-            tv.setTextColor(textMuted);
-        }
-    }
-
     private void updateStatusUi() {
-        int onCount = 0;
-        for (TargetApp app : TARGETS) {
-            if (prefs.getBoolean(app.prefKey, true)) {
-                onCount++;
-            }
-        }
-
         if (moduleActive) {
             statusCardView.setBackground(roundedRect(accentGreenBg, 14, 1, isDark ? 0xFF174535 : 0xFFB8EAD7));
             statusDotView.setTextColor(accentGreen);
             statusTextView.setText(frameworkInfo.isEmpty()
-                    ? "LSPosed API 102 已激活 · 远程配置已连接"
-                    : frameworkInfo + " · 远程配置已连接");
+                    ? "LSPosed API 102 已激活"
+                    : frameworkInfo + " 已激活");
             statusTextView.setTextColor(accentGreen);
-            countBadgeView.setText("已启用 " + onCount + " / " + TARGETS.length);
+            countBadgeView.setText(TARGETS.length + " 个应用");
             countBadgeView.setTextColor(Color.WHITE);
             countBadgeView.setBackground(roundedRect(accentGreen, 999, 0, 0));
         } else {
