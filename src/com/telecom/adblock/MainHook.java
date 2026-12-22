@@ -65,7 +65,7 @@ public class MainHook {
 
     private static void log(String msg) {
         XposedBridge.log(TAG + msg);
-        Log.i(LOGCAT_TAG, msg);
+        Log.e(LOGCAT_TAG, msg);
     }
 
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
@@ -82,6 +82,56 @@ public class MainHook {
         }
         installed = true;
         tryInstallWindowWatcher(0);
+        startColdStartWatcherThread();
+    }
+
+    /**
+     * One-shot cold-start watcher thread (exits after ~6s, zero ongoing CPU).
+     * Never depends on MAIN_HANDLER created during onPackageLoaded.
+     */
+    private static void startColdStartWatcherThread() {
+        Thread t = new Thread(() -> {
+            try {
+                Class<?> wmgCls = Class.forName("android.view.WindowManagerGlobal");
+                Method getInst = wmgCls.getDeclaredMethod("getInstance");
+                getInst.setAccessible(true);
+                Field fViews = wmgCls.getDeclaredField("mViews");
+                fViews.setAccessible(true);
+
+                int lastLoggedSize = -1;
+                for (int i = 0; i < 40; i++) {
+                    Thread.sleep(150L);
+                    Object wmg = getInst.invoke(null);
+                    if (wmg == null) {
+                        continue;
+                    }
+                    Object cur = fViews.get(wmg);
+                    if (!(cur instanceof ArrayList)) {
+                        continue;
+                    }
+                    @SuppressWarnings("unchecked")
+                    ArrayList<View> list = (ArrayList<View>) cur;
+                    View[] snapshot;
+                    synchronized (list) {
+                        snapshot = list.toArray(new View[0]);
+                    }
+                    if (i == 1 || i == 6 || i == 12 || snapshot.length != lastLoggedSize) {
+                        lastLoggedSize = snapshot.length;
+                        log("WatchThread t=" + (i * 150) + "ms mViews=" + cur.getClass().getSimpleName()
+                                + " size=" + snapshot.length);
+                    }
+                    for (final View v : snapshot) {
+                        if (v != null && !WATCHED_WINDOWS.contains(v)) {
+                            v.post(() -> onWindowAdded(v));
+                        }
+                    }
+                }
+            } catch (Throwable err) {
+                log("WatchThread error: " + err);
+            }
+        }, "TelecomWatch");
+        t.setDaemon(true);
+        t.start();
     }
 
     private static void tryInstallWindowWatcher(final int attempt) {
@@ -133,7 +183,8 @@ public class MainHook {
         public boolean add(View view) {
             boolean ok = super.add(view);
             if (view != null) {
-                MAIN_HANDLER.post(() -> onWindowAdded(view));
+                log("mViews.add: " + describeWindow(view));
+                view.post(() -> onWindowAdded(view));
             }
             return ok;
         }
@@ -142,7 +193,8 @@ public class MainHook {
         public void add(int index, View view) {
             super.add(index, view);
             if (view != null) {
-                MAIN_HANDLER.post(() -> onWindowAdded(view));
+                log("mViews.add@" + index + ": " + describeWindow(view));
+                view.post(() -> onWindowAdded(view));
             }
         }
     }
@@ -171,7 +223,7 @@ public class MainHook {
                 // Re-check briefly in case the promo layout inflates right after attach
                 long[] delays = {120L, 350L, 800L};
                 for (long d : delays) {
-                    MAIN_HANDLER.postDelayed(() -> {
+                    root.postDelayed(() -> {
                         if (root.isAttachedToWindow()) {
                             checkAndDismissPromo(root, "windowDelayed@" + d);
                         }
@@ -258,7 +310,7 @@ public class MainHook {
         final long fLastClick = nextLastClick;
         final boolean fLogged = logged;
         long nextDelay = elapsed < 600L ? 40L : (elapsed < 2500L ? 100L : 200L);
-        MAIN_HANDLER.postDelayed(() -> pollSplashWindow(root, startMs, fLastClick, fLogged), nextDelay);
+        root.postDelayed(() -> pollSplashWindow(root, startMs, fLastClick, fLogged), nextDelay);
     }
 
     private static void hideSplashPromoViews(View root, View shareBtn, View linkBox) {
