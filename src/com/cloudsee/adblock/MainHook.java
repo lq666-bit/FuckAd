@@ -26,6 +26,7 @@ public class MainHook {
     private static final Set<ClassLoader> HOOKED_LOADERS =
             Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
     private static volatile boolean earlyInstalled = false;
+    private static volatile boolean unpackedAttached = false;
 
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
         if (!TARGET_PACKAGE.equals(lpparam.packageName)) {
@@ -49,61 +50,53 @@ public class MainHook {
 
     private static void installUnpackListeners() {
         try {
-            XposedHelpers.findAndHookMethod(
-                    Instrumentation.class,
-                    "callApplicationOnCreate",
-                    Application.class,
-                    new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) {
-                            Application app = (Application) param.args[0];
-                            if (app != null) {
-                                tryAttachUnpackedLoader(app.getClass().getClassLoader());
-                            }
-                        }
-
-                        @Override
-                        protected void afterHookedMethod(MethodHookParam param) {
-                            Application app = (Application) param.args[0];
-                            if (app != null) {
-                                tryAttachUnpackedLoader(app.getClass().getClassLoader());
-                            }
-                        }
-                    });
+            java.lang.reflect.Method callApp = Instrumentation.class.getDeclaredMethod(
+                    "callApplicationOnCreate", Application.class);
+            XposedBridge.hookFast(callApp, chain -> {
+                if (!unpackedAttached) {
+                    Object arg0 = chain.getArg(0);
+                    if (arg0 instanceof Application) {
+                        tryAttachUnpackedLoader(arg0.getClass().getClassLoader());
+                    }
+                }
+                Object ret = chain.proceed();
+                if (!unpackedAttached) {
+                    Object arg0 = chain.getArg(0);
+                    if (arg0 instanceof Application) {
+                        tryAttachUnpackedLoader(arg0.getClass().getClassLoader());
+                    }
+                }
+                return ret;
+            });
         } catch (Throwable t) {
             XposedBridge.log(TAG + "Hook Instrumentation.callApplicationOnCreate failed: " + t);
         }
 
         try {
-            XposedHelpers.findAndHookMethod(
-                    Application.class,
-                    "onCreate",
-                    new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) {
-                            Object app = param.thisObject;
-                            if (app != null) {
-                                tryAttachUnpackedLoader(app.getClass().getClassLoader());
-                            }
-                        }
-                    });
+            java.lang.reflect.Method appOnCreate = Application.class.getDeclaredMethod("onCreate");
+            XposedBridge.hookFast(appOnCreate, chain -> {
+                if (!unpackedAttached) {
+                    Object self = chain.getThisObject();
+                    if (self != null) {
+                        tryAttachUnpackedLoader(self.getClass().getClassLoader());
+                    }
+                }
+                return chain.proceed();
+            });
         } catch (Throwable ignored) {
         }
 
         try {
-            XposedHelpers.findAndHookMethod(
-                    Activity.class,
-                    "onCreate",
-                    Bundle.class,
-                    new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) {
-                            Object act = param.thisObject;
-                            if (act != null) {
-                                tryAttachUnpackedLoader(act.getClass().getClassLoader());
-                            }
-                        }
-                    });
+            java.lang.reflect.Method actOnCreate = Activity.class.getDeclaredMethod("onCreate", Bundle.class);
+            XposedBridge.hookFast(actOnCreate, chain -> {
+                if (!unpackedAttached) {
+                    Object self = chain.getThisObject();
+                    if (self != null) {
+                        tryAttachUnpackedLoader(self.getClass().getClassLoader());
+                    }
+                }
+                return chain.proceed();
+            });
         } catch (Throwable ignored) {
         }
     }
@@ -125,6 +118,7 @@ public class MainHook {
             }
             HOOKED_LOADERS.add(cl);
         }
+        unpackedAttached = true;
 
         XposedBridge.log(TAG + "Attached unpacked ClassLoader: " + cl.getClass().getName());
         AdSdkHooks.install(cl);

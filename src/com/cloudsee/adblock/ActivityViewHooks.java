@@ -52,6 +52,7 @@ final class ActivityViewHooks {
     };
 
     static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
+    private static final long PROCESS_START_MS = SystemClock.uptimeMillis();
     static volatile boolean isSplashActive = false;
     private static final Set<Integer> HIDDEN_MAIN_VIEW_IDS = new HashSet<>();
     private static volatile int homeTabId = 0;
@@ -207,6 +208,17 @@ final class ActivityViewHooks {
         XC_MethodHook intentBlocker = new XC_MethodHook() {
             @Override
             protected void beforeHookedMethod(MethodHookParam param) {
+                if (!isSplashActive) {
+                    // Only inspect direct ad Activity launches outside splash; avoid getStackTrace() on every normal startActivity.
+                    Intent intent = findIntentArg(param.args);
+                    if (intent == null) return;
+                    ComponentName comp = intent.getComponent();
+                    if (comp != null && startsWithAny(comp.getClassName(), AD_PACKAGE_PREFIXES)) {
+                        XposedBridge.log(MainHook.TAG + "Blocked ad-activity: " + comp.getClassName());
+                        param.setResult(null);
+                    }
+                    return;
+                }
                 Intent intent = findIntentArg(param.args);
                 if (intent == null) {
                     return;
@@ -254,28 +266,31 @@ final class ActivityViewHooks {
 
     private static void hookSplashTimers() {
         try {
-            XposedHelpers.findAndHookMethod(
-                    Handler.class,
-                    "sendMessageAtTime",
-                    Message.class,
-                    long.class,
-                    new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) {
-                            long uptimeMillis = (long) param.args[1];
-                            long now = SystemClock.uptimeMillis();
-                            long delay = uptimeMillis - now;
-                            if (delay < 1200L || delay > 15000L) {
-                                return;
-                            }
-                            String caller = findSplashOrAdStackFrame();
-                            if (caller != null) {
-                                XposedBridge.log(MainHook.TAG + "Accelerated timer "
-                                        + delay + "ms -> 80ms (" + caller + ")");
-                                param.args[1] = now + 80L;
-                            }
-                        }
-                    });
+            java.lang.reflect.Method sendAtTime = Handler.class.getDeclaredMethod(
+                    "sendMessageAtTime", Message.class, long.class);
+            XposedBridge.hookFast(sendAtTime, chain -> {
+                long now = SystemClock.uptimeMillis();
+                boolean earlyWindow = isSplashActive || (now - PROCESS_START_MS < 10_000L);
+                if (!earlyWindow) {
+                    return chain.proceed();
+                }
+                Object arg1 = chain.getArg(1);
+                if (!(arg1 instanceof Long)) {
+                    return chain.proceed();
+                }
+                long uptimeMillis = (Long) arg1;
+                long delay = uptimeMillis - now;
+                if (delay < 1200L || delay > 15000L) {
+                    return chain.proceed();
+                }
+                String caller = findSplashOrAdStackFrame();
+                if (caller != null) {
+                    XposedBridge.log(MainHook.TAG + "Accelerated timer "
+                            + delay + "ms -> 80ms (" + caller + ")");
+                    return chain.proceed(new Object[]{chain.getArg(0), now + 80L});
+                }
+                return chain.proceed();
+            });
         } catch (Throwable t) {
             XposedBridge.log(MainHook.TAG + "Hook Handler.sendMessageAtTime failed: " + t);
         }
@@ -304,39 +319,33 @@ final class ActivityViewHooks {
 
     private static void hookAdViews() {
         try {
-            XposedHelpers.findAndHookMethod(
-                    ViewGroup.class,
-                    "addView",
-                    View.class,
-                    int.class,
-                    ViewGroup.LayoutParams.class,
-                    new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) {
-                            View child = (View) param.args[0];
-                            if (child == null) {
-                                return;
-                            }
-                            int childId = child.getId();
-                            if (childId != View.NO_ID) {
-                                if (HIDDEN_MAIN_VIEW_IDS.contains(childId)) {
-                                    child.setVisibility(View.GONE);
-                                    return;
-                                }
-                                if (childId == nsvContentId) {
-                                    applyStatusBarPadding(child);
-                                }
-                            }
-                            String name = child.getClass().getName();
-                            if (startsWithAny(name, AD_PACKAGE_PREFIXES) && !isSkipOrCloseView(name)) {
-                                XposedBridge.log(MainHook.TAG + "Collapsing ad view: " + name);
-                                if (isSplashActive) {
-                                    scheduleAutoSkip(child);
-                                }
-                                collapseView(child, (ViewGroup.LayoutParams) param.args[2]);
-                            }
+            java.lang.reflect.Method addView = ViewGroup.class.getDeclaredMethod(
+                    "addView", View.class, int.class, ViewGroup.LayoutParams.class);
+            XposedBridge.hookFast(addView, chain -> {
+                Object arg0 = chain.getArg(0);
+                if (arg0 instanceof View) {
+                    View child = (View) arg0;
+                    int childId = child.getId();
+                    if (childId != View.NO_ID) {
+                        if (HIDDEN_MAIN_VIEW_IDS.contains(childId)) {
+                            child.setVisibility(View.GONE);
+                            return chain.proceed();
                         }
-                    });
+                        if (childId == nsvContentId) {
+                            applyStatusBarPadding(child);
+                        }
+                    }
+                    String name = child.getClass().getName();
+                    if (startsWithAny(name, AD_PACKAGE_PREFIXES) && !isSkipOrCloseView(name)) {
+                        XposedBridge.log(MainHook.TAG + "Collapsing ad view: " + name);
+                        if (isSplashActive) {
+                            scheduleAutoSkip(child);
+                        }
+                        collapseView(child, (ViewGroup.LayoutParams) chain.getArg(2));
+                    }
+                }
+                return chain.proceed();
+            });
         } catch (Throwable t) {
             XposedBridge.log(MainHook.TAG + "Hook ViewGroup.addView failed: " + t);
         }
@@ -532,7 +541,7 @@ final class ActivityViewHooks {
                         nsvContentId = activity.getResources().getIdentifier("nsv_content", "id", TARGET_PKG);
                         int sbId = activity.getResources().getIdentifier("status_bar_height", "dimen", "android");
                         int sbHeight = sbId > 0 ? activity.getResources().getDimensionPixelSize(sbId) : 0;
-                        int extraTop = (int) (20 * activity.getResources().getDisplayMetrics().density);
+                        int extraTop = (int) (40 * activity.getResources().getDisplayMetrics().density);
                         statusBarPadTop = sbHeight + extraTop;
                         mainIdsResolved = true;
                     }

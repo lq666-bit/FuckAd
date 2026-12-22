@@ -8,23 +8,28 @@ import com.fuckad.xposed.XposedHelpers;
 import com.fuckad.xposed.callbacks.XC_LoadPackage;
 
 /**
- * LSPosed/Xposed hook for Amap / 高德地图 (com.autonavi.minimap).
- *
- * Only blocks cold/warm-launch splash ads. All other UI simplification
- * hooks have been intentionally removed.
+ * Lightweight splash-ad-only hook for Amap / 高德地图 (com.autonavi.minimap).
+ * Zero View/AJX/VTO/Label hooks so map rendering and scrolling stay completely native.
  */
 public class MainHook {
 
     private static final String TAG = "[AmapAdBlock] ";
     private static final String TARGET_PKG = "com.autonavi.minimap";
 
+    private static void log(String msg) {
+        XposedBridge.log(TAG + msg);
+    }
+
+    private static void logErr(String where, Throwable t) {
+        XposedBridge.log(TAG + where + " failed: " + t);
+    }
+
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
         if (!TARGET_PKG.equals(lpparam.packageName)) {
             return;
         }
         ClassLoader cl = lpparam.classLoader;
-        XposedBridge.log(TAG + "Loaded " + lpparam.packageName
-                + " (process=" + lpparam.processName + ")");
+        log("Loaded " + lpparam.packageName + " (splash-only)");
         hookSplash(cl);
     }
 
@@ -53,24 +58,23 @@ public class MainHook {
                     });
                 }
             }
-            XposedBridge.log(TAG + "Hooked SplashScreenServiceImpl");
+            log("Hooked SplashScreenServiceImpl");
         } catch (Throwable t) {
-            XposedBridge.log(TAG + "hookSplashScreenServiceImpl failed: " + t);
+            logErr("hookSplashScreenServiceImpl", t);
         }
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})
     private void finishSplashImmediately(ClassLoader cl) {
         try {
-            Class<?> mgrClass = XposedHelpers.findClass(
-                    "com.autonavi.minimap.SplashViewManager", cl);
+            Class<?> mgrClass = XposedHelpers.findClass("com.autonavi.minimap.SplashViewManager", cl);
             Object mgr = XposedHelpers.callStaticMethod(mgrClass, "d");
             Class<? extends Enum> reasonCls = (Class<? extends Enum>) XposedHelpers.findClass(
                     "com.autonavi.minimap.bundle.splashscreen.api.SplashFinishReason", cl);
             Object noSplash = Enum.valueOf(reasonCls, "NO_SPLASH");
             XposedHelpers.callMethod(mgr, "c", noSplash);
         } catch (Throwable t) {
-            XposedBridge.log(TAG + "finishSplashImmediately failed: " + t);
+            logErr("finishSplashImmediately", t);
         }
     }
 }
